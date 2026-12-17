@@ -149,6 +149,7 @@
 - `active_pc.py` — The player character a creator surface acts for: one resolver for every surface of the cockpit (TICKET-0128, A1; INV-70).
 - `analyzer.py` — Conversation analysis — extract proposed mutations from unanalyzed turns.
 - `analyzer_transcript.py` — Conversation-agnostic analysis core (TICKET-0051, BRIEF-0051-c).
+- `atelier_reads.py` — What the Atelier reads: a player character's days, the current one's declaration, passages and effects, and what still waits for the creator (TICKET-0132, L1, M1, P1).
 - `attribute_proposals.py` — The attributes the interpreter proposes (TICKET-0113, BRIEF-0113-E; decisions WK2 and WN2 of the conditions series).
 - `attributes.py` — The state of the world, read (TICKET-0113, BRIEF-0113-A; decisions WA3, WB2, WC1, WE1 and WH1 of the conditions series).
 - `condition_forms.py` — The requirement forms: the leaves of the condition language, each with its evaluator (TICKET-0111, BRIEF-0111-A -- a pure move out of `day_plan.py`, which keeps the plan emission and the budget cut; decisions S1 of TICKET-0075, C-01 of TICKET-0108, G1 of TICKET-0110 unchanged).
@@ -330,6 +331,7 @@
 
 - `__init__.py` — Domain routers mounted on the cockpit app (TICKET-0027, BRIEF-0027-d).
 - `active_pc.py` — The creator's choice of the player character her cockpit acts for (TICKET-0128, BRIEF-0128-B, A1).
+- `atelier.py` — The Atelier's routes: the environment, and the active player character's days in the sandbox (TICKET-0132, L1).
 - `attributes.py` — The state of the world's routes (TICKET-0113, BRIEF-0113-C; decisions WA3, WB2, WD1, WI1, WJ2 and WK2 of the conditions series) -- creator CRUD, a sanctioned canon-write path:
 - `conditions.py` — The condition interpreter's routes (TICKET-0112, BRIEF-0112-D; decisions IB1, IG1, IH1, IJ1).
 - `creator.py` — Creator-mode generation + composite routes: entity/world/player/skill- catalogue/agenda/event draft generation, world CRUD, bootstrap, player-character composite create, NPC listing.
@@ -434,6 +436,7 @@
 - `active_pc_selector.py` — G1 check for TICKET-0128 (BRIEF-0128-C) -- the cockpit header carries the « PJ actif » selector.
 - `agenda_assist.py` — G1 check for TICKET-0021/BRIEF-0021-b — AI agenda-draft assistant.
 - `analyzer_seam.py` — G1 check for TICKET-0051 (BRIEF-0051-c, decision R1) — the analyzer transcript seam.
+- `atelier.py` — G1 check for TICKET-0132 (BRIEF-0132-C, BRIEF-0132-D) -- the Atelier reads the active player character's days, and exists only in the sandbox.
 - `attribute_conditions.py` — G1 check for TICKET-0113 -- the attribute condition form: a leaf reads any attribute of any entity it applies to, and a player never reads a hidden one.
 - `attribute_interpreter.py` — G1 check for TICKET-0113 -- the condition interpreter reads and writes states: the `a` list, the attribute leaf, the prompt delivered fragment by fragment.
 - `attributes.py` — G1 check for TICKET-0113 -- the state of the world: a world's attributes, one value per entity, its history kept.
