@@ -36,6 +36,17 @@ AT3 -- routes, `TestClient(app, base_url="http://127.0.0.1")`,
    second PC added to A, none chosen -> `/api/atelier` 409
    `CHOOSE_PC_MESSAGE`, and outside the sandbox still 403 (the refusal
    comes before any read).
+AT4 -- static (BRIEF-0132-D): `router.js` `SHELL_ROUTES` and `app.py`
+   `_SHELL_ROUTES` both end with `"/atelier"`; `Header.svelte` holds « BAC À
+   SABLE » and the `Atelier` `mode-tab`, each inside an
+   `{#if environmentState.sandbox}` block; `App.svelte` mounts
+   `<Atelier active=`; `atelier/Atelier.svelte` holds « Satisfaite », « Ce
+   qui a changé dans le monde », « Journée en calcul… », « Ouvrir la
+   file », a `<details class="atelier-effects"` without ` open`, and a
+   `disabled={` naming `pending`; no `fetch(` under `frontend/src/atelier/`
+   nor in `lib/environment.svelte.js`; no `$effect` in
+   `atelier/atelier.svelte.js`; a built asset under `cockpit/static/assets/`
+   carries « BAC À SABLE » and « Satisfaite ».
 
 A rule not reached is a FAILURE. Fresh temp-file SQLite database
 (`WORLD_ENGINE_DATABASE_URL` set before any world_engine import) -- never
@@ -45,6 +56,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import pathlib
 import sys
 import tempfile
@@ -54,6 +66,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 SRC = ROOT / "src"
 PACKAGE = SRC / "world_engine"
 MUTATION_ROUTES = PACKAGE / "cockpit" / "routes" / "mutations.py"
+APP_PY = PACKAGE / "cockpit" / "app.py"
+ASSETS = PACKAGE / "cockpit" / "static" / "assets"
+FRONTEND = ROOT / "frontend" / "src"
+ROUTER_JS = FRONTEND / "lib" / "router.js"
+HEADER = FRONTEND / "Header.svelte"
+APP_SVELTE = FRONTEND / "App.svelte"
+ATELIER_DIR = FRONTEND / "atelier"
+ATELIER_SVELTE = ATELIER_DIR / "Atelier.svelte"
+ATELIER_STORE = ATELIER_DIR / "atelier.svelte.js"
+ENVIRONMENT_STORE = FRONTEND / "lib" / "environment.svelte.js"
 
 DETAIL_KEYS = {"batch_id", "day_number", "state", "state_label", "declared_action", "passages",
                "effects", "pending", "pending_creations", "failure"}
@@ -343,6 +365,96 @@ def rule_at3(engine, ids: dict) -> int:
     return reached
 
 
+# --- AT4 -----------------------------------------------------------------------
+
+def _read(path: pathlib.Path) -> str:
+    if not path.is_file():
+        fail(f"AT4: {path.relative_to(ROOT)} is missing")
+        return ""
+    return path.read_text(encoding="utf-8")
+
+
+_BLOCK = re.compile(r"\{#if\s+([^}]*)\}|\{:else[^}]*\}|\{/if\}")
+
+
+def _inside_sandbox_if(text: str, needle: str) -> bool:
+    """True when `needle` sits inside an open `{#if environmentState.sandbox}`."""
+    at = text.find(needle)
+    if at < 0:
+        return False
+    stack: list[str] = []
+    for m in _BLOCK.finditer(text, 0, at):
+        token = m.group(0)
+        if token.startswith("{#if"):
+            stack.append(m.group(1).strip())
+        elif token.startswith("{:else"):
+            if stack:
+                stack[-1] = "else:" + stack[-1]
+        elif stack:
+            stack.pop()
+    return "environmentState.sandbox" in stack
+
+
+def rule_at4() -> int:
+    reached = 0
+    router = _read(ROUTER_JS)
+    m = re.search(r"export const SHELL_ROUTES\s*=\s*\[([^\]]*)\]", router)
+    routes = re.findall(r'"([^"]*)"', m.group(1)) if m else []
+    if not routes or routes[-1] != "/atelier":
+        fail(f"AT4: router.js SHELL_ROUTES is {routes!r}, expected it to end with /atelier")
+    app_routes: list = []
+    if APP_PY.is_file():
+        for node in ast.parse(APP_PY.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "_SHELL_ROUTES"
+                                                     for t in node.targets):
+                app_routes = list(ast.literal_eval(node.value))
+    if not app_routes or app_routes[-1] != "/atelier":
+        fail(f"AT4: app.py _SHELL_ROUTES is {app_routes!r}, expected it to end with /atelier")
+    reached += 1
+
+    header = _read(HEADER)
+    for needle, label in (("BAC À SABLE", "« BAC À SABLE »"),
+                          ("switchSurface('atelier')}>Atelier</button>", "the Atelier mode-tab")):
+        if needle not in header:
+            fail(f"AT4: Header.svelte holds no {label}")
+        elif not _inside_sandbox_if(header, needle):
+            fail(f"AT4: Header.svelte's {label} sits outside an {{#if environmentState.sandbox}} block")
+    if "<Atelier active=" not in _read(APP_SVELTE):
+        fail("AT4: App.svelte does not mount <Atelier active=")
+    reached += 1
+
+    page = _read(ATELIER_SVELTE)
+    for needle in ("Satisfaite", "Ce qui a changé dans le monde", "Journée en calcul…", "Ouvrir la file"):
+        if needle not in page:
+            fail(f"AT4: Atelier.svelte holds no « {needle} »")
+    tag = re.search(r'<details class="atelier-effects"[^>]*>', page)
+    if tag is None:
+        fail('AT4: Atelier.svelte holds no <details class="atelier-effects"')
+    elif re.search(r"\sopen\b", tag.group(0)[len('<details class="atelier-effects"'):]):
+        fail("AT4: the effects' <details> opens by default")
+    if not re.search(r"disabled=\{[^}]*pending", page):
+        fail("AT4: no disabled={ naming pending in Atelier.svelte")
+    reached += 1
+
+    sources = sorted(ATELIER_DIR.rglob("*")) if ATELIER_DIR.is_dir() else []
+    sources = [p for p in sources if p.suffix in (".svelte", ".js")] + [ENVIRONMENT_STORE]
+    if len(sources) < 3:
+        fail(f"AT4: {len(sources)} Atelier source file(s) read")
+    for path in sources:
+        if "fetch(" in _read(path):
+            fail(f"AT4: {path.relative_to(ROOT)} calls fetch( (every request goes through api)")
+    if "$effect" in _read(ATELIER_STORE):
+        fail("AT4: atelier/atelier.svelte.js holds a $effect")
+    assets = sorted(ASSETS.glob("*.js")) if ASSETS.is_dir() else []
+    if not assets:
+        fail("AT4: no built asset under cockpit/static/assets/")
+    elif not any("BAC À SABLE" in (t := a.read_text(encoding="utf-8", errors="replace")) and "Satisfaite" in t
+                 for a in assets):
+        fail("AT4: no built asset carries « BAC À SABLE » and « Satisfaite » (rebuild)")
+    reached += 1
+    return reached
+
+
 def main() -> None:
     try:
         engine = _fresh_engine()
@@ -368,12 +480,18 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             fail(f"AT2/AT3 crashed: {exc!r}")
 
+    try:
+        if rule_at4() != 4:
+            fail("AT4: not every static rule was reached")
+    except Exception as exc:  # noqa: BLE001
+        fail(f"AT4 crashed: {exc!r}")
+
     if FAILURES:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: atelier -- AT1-AT3: passages, states and effect labels; the active PC's days read; "
-          "the Atelier routes answer only in the sandbox")
+    print("PASS: atelier -- AT1-AT4: passages, states and effect labels; the active PC's days read; "
+          "the Atelier routes answer only in the sandbox; the page and its sandbox chrome are built")
     sys.exit(0)
 
 

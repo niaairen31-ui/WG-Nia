@@ -5,6 +5,7 @@
   import Observation from './observation/Observation.svelte';
   import Journee from './journee/Journee.svelte';
   import Lore from './lore/Lore.svelte';
+  import Atelier from './atelier/Atelier.svelte';
   import WorldCrud from './creation/WorldCrud.svelte';
   import { hideLegacyHeader, showSurface, legacyDocument } from './legacy/bridge.js';
   import { showCreationSubTab } from './creation/tabs.js';
@@ -26,7 +27,7 @@
     try {
       if (surface === 'creation') {
         showCreationSubTab(subTab || 'npc');
-      } else if (surface !== 'observation' && surface !== 'journee' && surface !== 'lore') {
+      } else if (surface !== 'observation' && surface !== 'journee' && surface !== 'lore' && surface !== 'atelier') {
         showSurface(surface);
       }
     } catch (err) {
@@ -57,6 +58,7 @@
   <Observation active={currentSurface === 'observation'} />
   <Journee active={currentSurface === 'journee'} />
   <Lore active={currentSurface === 'lore'} />
+  <Atelier active={currentSurface === 'atelier'} />
   <WorldCrud />
 </div>
 
