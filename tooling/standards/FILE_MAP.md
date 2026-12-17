@@ -42,7 +42,7 @@
 - `apply_ticket_0124_world_premise.py` — One-shot, idempotent delivery of the TICKET-0124 world premise onto the live DB (BRIEF-0124-D, P1): one new version per creator or player template, `{world_premise}` at the head of its current system text, the creator's own edits kept.
 - `apply_ticket_0126_designer_prompts.py` — One-shot, idempotent delivery of the TICKET-0126 character designer's prompt heads (creation_subject, creation_design) onto the live DB (BRIEF-0126-F).
 - `backup.py` — Timestamped, rotated backup of the live world-engine database.
-- `cockpit.py` — Launch the World Engine Cockpit on 127.0.0.1:8000.
+- `cockpit.py` — Launch the World Engine Cockpit on 127.0.0.1:8000 (the sandbox on 8002).
 - `export_lore_usage.py` — Export the Lore shell's usage journal as JSON Lines (TICKET-0103, BRIEF-0103-E, decision E1).
 - `init_db.py` — Initialize the World Engine database.
 - `measure_conversation_window.py` — Replay measurement for TICKET-0050 (BRIEF-0050-e) — where does NPC dialogue repetition reappear across `verbatim_turns` (K) and `word_budget`, and does a larger `repeat_last_n` help independently of K/budget?
@@ -134,6 +134,7 @@
 - `preview_tick_context.py` — Preview the full-interiority briefing a world tick would send to one NPC (TICKET-0014, BRIEF-0014-a; TICKET-0015, BRIEF-0015-a adds --interval) — the concrete reader for `assemble_tick_context` in this brief, and the live-gate instrument for the T1 review.
 - `reset_test.py` — Disposable reset cycle for the test database (D1).
 - `rollback_quarantine.py` — Rollback quarantine / restore for runtime entity types (B1) — TICKET-0044, BRIEF-0044-e.
+- `sandbox_copy.py` — Replace the sandbox database with a fresh copy of prod (« Recopier depuis la prod »).
 - `seed_pilot.py` — Seed the Verkhaal pilot data into the existing database.
 - `seed_test.py` — Seed a small, deterministic fixture into the test database (C2, D1).
 - `seed_trait_keys.py` — Verify-and-report script for the `entity_trait` projection table, schema v1.88 (TICKET-0045, BRIEF-0045-a).
@@ -148,6 +149,7 @@
 - `active_pc.py` — The player character a creator surface acts for: one resolver for every surface of the cockpit (TICKET-0128, A1; INV-70).
 - `analyzer.py` — Conversation analysis — extract proposed mutations from unanalyzed turns.
 - `analyzer_transcript.py` — Conversation-agnostic analysis core (TICKET-0051, BRIEF-0051-c).
+- `atelier_reads.py` — What the Atelier reads: a player character's days, the current one's declaration, passages and effects, and what still waits for the creator (TICKET-0132, L1, M1, P1).
 - `attribute_proposals.py` — The attributes the interpreter proposes (TICKET-0113, BRIEF-0113-E; decisions WK2 and WN2 of the conditions series).
 - `attributes.py` — The state of the world, read (TICKET-0113, BRIEF-0113-A; decisions WA3, WB2, WC1, WE1 and WH1 of the conditions series).
 - `condition_forms.py` — The requirement forms: the leaves of the condition language, each with its evaluator (TICKET-0111, BRIEF-0111-A -- a pure move out of `day_plan.py`, which keeps the plan emission and the budget cut; decisions S1 of TICKET-0075, C-01 of TICKET-0108, G1 of TICKET-0110 unchanged).
@@ -259,6 +261,7 @@
 - `review_diff.py` — What the creator changed in a proposal before approving it: two payloads compared, value by value (TICKET-0115, BRIEF-0115-B; decision H1a of the conditions series' dashboard).
 - `review_verdict.py` — What a step's own condition said when the creator reviewed its change (TICKET-0115, BRIEF-0115-B; decision C1 of the conditions series' dashboard, for M2).
 - `room_batch_author.py` — Room batch orchestrator (TICKET-0042).
+- `sandbox.py` — The sandbox environment: its ports, its marker, its refusal, and the copy of prod into it (TICKET-0132, E1, K1).
 - `scene_format.py` — Player-facing scene and inventory formatters (TICKET-0073, BRIEF-0073-a).
 - `schedule_reads.py` — Read helpers for `npc_schedule` and the C1 time-relative position resolution (TICKET-0074, BRIEF-0074-a).
 - `schema_reconcile.py` — Physical-table reconciliation — C2 plane 2 (TICKET-0044, BRIEF-0044-d).
@@ -285,6 +288,7 @@
 - `day_plan_finalize.py` — Plan finalizers, relocated from `cockpit/routes/day.py` for module-budget headroom (TICKET-0121, BRIEF-0121-D) -- the `day_reconcile_apply.py` precedent.
 - `day_reconcile_apply.py` — Reconciliation finalizers, relocated from `cockpit/routes/day.py` for module-budget headroom (TICKET-0077, BRIEF-0077-a) — the `models/config.py::AgendaStep` relocation precedent.
 - `day_runner.py` — One background worker plans then resolves each declared day, one at a time, in arrival order; a failure is written, never silent (TICKET-0128, B2, K1, S1, R1, L1).
+- `day_sandbox.py` — In the sandbox only, a resolved day's proposals apply themselves through the review button's own path, with no review recorded (TICKET-0132, F1, P1; INV-72).
 - `mutations.py` — Per-mutation-type canon appliers (TICKET-0027, BRIEF-0027-c).
 - `npc_group_commit.py` — The NPC group agent's row commit (TICKET-0129, BRIEF-0129-A): one staged row written to canon through the creator-direct cores, in the caller's transaction; shared by the agent's batch commit and the character approval.
 - `origin_guard.py` — Origin guard for every write route (TICKET-0098, BRIEF-0098-A, decision I1).
@@ -327,6 +331,7 @@
 
 - `__init__.py` — Domain routers mounted on the cockpit app (TICKET-0027, BRIEF-0027-d).
 - `active_pc.py` — The creator's choice of the player character her cockpit acts for (TICKET-0128, BRIEF-0128-B, A1).
+- `atelier.py` — The Atelier's routes: the environment, and the active player character's days in the sandbox (TICKET-0132, L1).
 - `attributes.py` — The state of the world's routes (TICKET-0113, BRIEF-0113-C; decisions WA3, WB2, WD1, WI1, WJ2 and WK2 of the conditions series) -- creator CRUD, a sanctioned canon-write path:
 - `conditions.py` — The condition interpreter's routes (TICKET-0112, BRIEF-0112-D; decisions IB1, IG1, IH1, IJ1).
 - `creator.py` — Creator-mode generation + composite routes: entity/world/player/skill- catalogue/agenda/event draft generation, world CRUD, bootstrap, player-character composite create, NPC listing.
@@ -431,6 +436,7 @@
 - `active_pc_selector.py` — G1 check for TICKET-0128 (BRIEF-0128-C) -- the cockpit header carries the « PJ actif » selector.
 - `agenda_assist.py` — G1 check for TICKET-0021/BRIEF-0021-b — AI agenda-draft assistant.
 - `analyzer_seam.py` — G1 check for TICKET-0051 (BRIEF-0051-c, decision R1) — the analyzer transcript seam.
+- `atelier.py` — G1 check for TICKET-0132 (BRIEF-0132-C, BRIEF-0132-D) -- the Atelier reads the active player character's days, and exists only in the sandbox.
 - `attribute_conditions.py` — G1 check for TICKET-0113 -- the attribute condition form: a leaf reads any attribute of any entity it applies to, and a player never reads a hidden one.
 - `attribute_interpreter.py` — G1 check for TICKET-0113 -- the condition interpreter reads and writes states: the `a` list, the attribute leaf, the prompt delivered fragment by fragment.
 - `attributes.py` — G1 check for TICKET-0113 -- the state of the world: a world's attributes, one value per entity, its history kept.
@@ -599,6 +605,8 @@
 - `role_closed_vocab.py` — G1 gate: the `role_change` effect resolves against `faction_role` rows case-insensitively; an undeclared role without `declare: true` whole-rejects (K1); `declare: true` on an undeclared role goes through the L2 declare-and-occupy path, never a direct write (TICKET-0024, BRIEF-0024-d — corrective, resolution moved from `faction.role_capacities` to the relational `faction_role` table).
 - `room_batch_report_only.py` — G1 check for TICKET-0042 (BRIEF-0042-e): `room_batch_author.py` writes NO canon.
 - `runtime_ddl_guard.py` — G1 check: runtime-DDL writer guard (TICKET-0044, BRIEF-0044-c — Dcol1, Dname1, Ddrop1).
+- `sandbox_apply.py` — G1 check for TICKET-0132 (BRIEF-0132-B) -- only the sandbox applies a day's proposals unreviewed (INV-72).
+- `sandbox_env.py` — G1 check for TICKET-0132 (BRIEF-0132-A) -- the sandbox environment resolves its own file, never combines with an explicit URL, and its copy replaces the sandbox file with prod's.
 - `scene_join_target.py` — G1 check for TICKET-0032 (BRIEF-0032-a) — scene/join deterministic targeted join (`target_gathering_id`).
 - `schema_0024.py` — G1 gate for TICKET-0024 schema.
 - `schema_0025.py` — G1 gate for the `goal_prerequisite` table's real shape.

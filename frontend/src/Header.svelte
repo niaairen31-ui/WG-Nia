@@ -6,6 +6,7 @@
   import { navigate } from './lib/router.js';
   import ActivePcSelector from './ActivePcSelector.svelte';
   import DayRunBanner from './DayRunBanner.svelte';
+  import { environmentState, loadEnvironment } from './lib/environment.svelte.js';
   import { SCHEDULE_PHASES, PHASE_LABELS } from './creation/schedule.js';
 
   // TICKET-0056 (BRIEF-0056-c): the router is the single source of truth for
@@ -62,13 +63,13 @@
     }
   }
 
-  onMount(() => { loadWorldPhase(); });
+  onMount(() => { loadWorldPhase(); loadEnvironment(); });
 </script>
 
 {#if serverState.error}
   <div class="refusal-band">Erreur de chargement de l'état serveur : {serverState.error}</div>
 {/if}
-<header>
+<header class:sandbox-header={environmentState.sandbox}>
   <h1>🌍 World Engine</h1>
   <span class="divider">│</span>
   <span class="brand">Cockpit</span>
@@ -80,6 +81,7 @@
     <button class="mode-tab" class:active={activeSurface === 'observation'} onclick={() => switchSurface('observation')}>Observation</button>
     <button class="mode-tab" class:active={activeSurface === 'journee'} onclick={() => switchSurface('journee')}>Journée</button>
     <button class="mode-tab" class:active={activeSurface === 'lore'} onclick={() => switchSurface('lore')}>Lore</button>
+    {#if environmentState.sandbox}<button class="mode-tab" class:active={activeSurface === 'atelier'} onclick={() => switchSurface('atelier')}>Atelier</button>{/if}
   </div>
   {#if !serverState.error}
     <select id="world-selector" onchange={onWorldChange} title="Monde actif">
@@ -98,6 +100,7 @@
       <option value={phase} selected={phase === worldPhase.current_phase}>{PHASE_LABELS[phase]}</option>
     {/each}
   </select>
+  {#if environmentState.sandbox}<span class="sandbox-badge" title="Copie de la prod : les journées s'y appliquent sans revue">BAC À SABLE</span>{/if}
   <span class="local-badge">127.0.0.1 · local only</span>
 </header>
 
@@ -136,6 +139,8 @@
     padding: 4px 8px;
     cursor: pointer;
   }
+  header.sandbox-header { border-bottom: 3px solid #c2410c; }
+  .sandbox-badge { background: #c2410c; color: #fff; font-weight: 700; font-size: 11px; border-radius: 4px; padding: 2px 8px; letter-spacing: 0.04em; }
   .local-badge { font-size: 11px; color: #888; border: 1px solid #333; border-radius: 4px; padding: 2px 6px; }
   .phase-indicator { font-size: 12px; color: #ccc; }
   .phase-indicator strong { color: #6ab0ff; }

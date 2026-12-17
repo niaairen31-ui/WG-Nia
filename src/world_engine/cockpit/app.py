@@ -57,6 +57,7 @@ from . import crud as _crud
 from .day_runner import interrupt_stale_days, start_day_runner
 from .origin_guard import origin_guard
 from .routes import active_pc as _routes_active_pc
+from .routes import atelier as _routes_atelier
 from .routes import attributes as _routes_attributes
 from .routes import conditions as _routes_conditions
 from .routes import creator as _routes_creator
@@ -143,6 +144,7 @@ app.include_router(_routes_creator.router)
 app.include_router(_routes_day.router)
 app.include_router(_routes_active_pc.router)
 app.include_router(_routes_day_runs.router)
+app.include_router(_routes_atelier.router)
 app.include_router(_routes_regions.router)
 app.include_router(_routes_prompts.router)
 app.include_router(_routes_mutations.router)
@@ -356,7 +358,7 @@ def serve_legacy() -> HTMLResponse:
 #
 # This literal is mirrored by SHELL_ROUTES in frontend/src/lib/router.js;
 # tooling/verify/checks/legacy_mount.py asserts the two agree.
-_SHELL_ROUTES = ("/play", "/creation", "/creation/{sub_tab}", "/observation", "/journee", "/lore")
+_SHELL_ROUTES = ("/play", "/creation", "/creation/{sub_tab}", "/observation", "/journee", "/lore", "/atelier")
 
 
 def _serve_shell() -> HTMLResponse:

@@ -18,7 +18,7 @@ and how to run things. Invariants that hold for one part of the code live in
   preserved via the env-var DB URL).
 - Frontend: a built Svelte shell (`frontend/`) serves the cockpit at `/play`;
   `/` is a script-free home page linking it and the player shell. Creation,
-  Observation, Journée and Lore are shell-native Svelte components,
+  Observation, Journée, Lore and the sandbox's Atelier are shell-native Svelte components,
   mounted directly by `App.svelte`; Play alone stays legacy
   (`/legacy`, one governed iframe, `cockpit/legacy.html`) until its own
   ticket. The player shell is a second page, `/jouer`, with its own bundle.
@@ -36,12 +36,13 @@ and how to run things. Invariants that hold for one part of the code live in
   exactly: same tables, columns, types, defaults, and foreign keys.
 - **Creator control is structural.** Nothing mutates world state without
   passing through `proposed_mutation` and explicit creator approval. Dialogue
-  is free; its consequences are not.
+  is free; its consequences are not. The sandbox alone applies a day's
+  proposals unreviewed (INV-72).
 - **Injected context depends on the active role, never the account.** In
   player mode, never expose an NPC's secrets, others' secrets, or anything
   the player character is not meant to know.
-- Database URL resolves fail-closed from `WORLD_ENGINE_ENV=prod|test` (no
-  implicit default; `WORLD_ENGINE_DATABASE_URL` overrides) —
+- Database URL resolves fail-closed from `WORLD_ENGINE_ENV=prod|test|sandbox` (no
+  implicit default; `WORLD_ENGINE_DATABASE_URL` overrides, and `sandbox` refuses it) —
   PostgreSQL/Supabase needs only a variable change.
 - History is sacred: prefer preserving successive states over overwriting them.
 - **`--force` only deletes `proposed` rows.** Any `proposed_mutation` row
@@ -198,12 +199,13 @@ listed in `tooling/verify/baselines/invariant_ids.retired`. Each ends with
 - **INV-14** `proposed_by='engine'` deterministic proposals
   (`_propose_engine_injury`, `_propose_engine_discovery`,
   `emit_objective_events`) follow the same review queue as AI proposals —
-  never auto-applied. Every `proposed_by` written is named in
-  `proposal_producers.PRODUCERS`. -- enforced by `proposal_producers.py`
-- **INV-15** `skill_progress` is the one live auto-applied mutation: a roll's
-  point (`proposed_by='engine_roll'`) applied through `_apply_mutation` at
-  proposal time; `write_skill_progress` moves the rank. -- enforced by
-  `skill_progression.py`
+  never auto-applied outside the sandbox (INV-72). Every `proposed_by`
+  written is named in `proposal_producers.PRODUCERS`. -- enforced by
+  `proposal_producers.py`
+- **INV-15** `skill_progress` is the one live auto-applied mutation outside
+  the sandbox (INV-72): a roll's point (`proposed_by='engine_roll'`) applied
+  through `_apply_mutation` at proposal time; `write_skill_progress` moves
+  the rank. -- enforced by `skill_progression.py`
 - **INV-16** A `knowledge` row is identified by its fact: `(entity_id,
   fact_id)` is unique. -- enforced by `knowledge_identity.py`
 - **INV-17** A `fact_participant` row is the aboutness claim for every
@@ -308,7 +310,7 @@ WG-Nia/
 ### How to run / test
 
 - **Install:** `python -m venv .venv`, activate, `pip install -r requirements.txt`.
-- **Database URL:** `WORLD_ENGINE_ENV=prod|test` resolves the SQLite file
+- **Database URL:** `WORLD_ENGINE_ENV=prod|test|sandbox` resolves the SQLite file
   (`docs/launch-procedure.md`); `WORLD_ENGINE_DATABASE_URL` overrides, else
   refuses to start. Every test/seed script guards the env pre-import (`env_guard.py`).
 - **Initialize:** `python scripts/init_db.py` — idempotent.

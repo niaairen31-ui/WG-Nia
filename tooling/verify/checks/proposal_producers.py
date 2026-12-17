@@ -16,7 +16,9 @@ PP3 -- never auto-applied (AST). Every `ProposedMutation(...)` whose
    producer is of kind `engine` or `model` passes no `status=` other than
    `"proposed"`; outside `cockpit/routes/mutations.py`, only the modules
    writing an `auto` producer call `_approve_apply_and_commit` or
-   `_apply_mutation`.
+   `_apply_mutation`, and `cockpit/day_sandbox.py`, INV-72's named
+   exception, whose `auto_apply_day` must start with `require_sandbox()`
+   (TICKET-0132, AMENDMENT-0132-01).
 PP4 -- Journée's objective event (AST). `day_events.py`'s one
    `ProposedMutation(` passes `proposed_by="engine"`: no model is asked
    (Bt1 of 0119).
@@ -33,6 +35,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 PKG = ROOT / "src" / "world_engine"
 ROUTES = PKG / "cockpit" / "routes" / "mutations.py"
 DAY_EVENTS = PKG / "day_events.py"
+SANDBOX_APPLIER = PKG / "cockpit" / "day_sandbox.py"
 
 FAILURES: list[str] = []
 
@@ -126,6 +129,24 @@ def _calls(tree: ast.AST, names: set[str]) -> bool:
                for n in ast.walk(tree))
 
 
+def _is_sandbox_applier(tree) -> bool:
+    """INV-72's applier: `auto_apply_day` whose first statement after its
+    docstring is the call `require_sandbox()`."""
+    if tree is None:
+        return False
+    func = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "auto_apply_day"), None)
+    if func is None:
+        return False
+    body = func.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body = body[1:]
+    first = body[0] if body else None
+    return (isinstance(first, ast.Expr) and isinstance(first.value, ast.Call)
+            and isinstance(first.value.func, ast.Name) and first.value.func.id == "require_sandbox"
+            and not first.value.args and not first.value.keywords)
+
+
 def check_pp3(trees, sites) -> None:
     from world_engine.proposal_producers import PRODUCERS
 
@@ -143,8 +164,13 @@ def check_pp3(trees, sites) -> None:
             fail(f"PP3: {path.relative_to(ROOT)}:{line} builds a {kind} proposal not 'proposed'")
     if not checked or not auto_modules:
         fail(f"PP3: {checked} reviewed producer site(s), {len(auto_modules)} auto module(s)")
+    sandbox_applier_ok = _is_sandbox_applier(trees.get(SANDBOX_APPLIER))
+    if not sandbox_applier_ok:
+        fail("PP3: day_sandbox.py is not INV-72's applier")
     for path, tree in trees.items():
         if path == ROUTES or path in auto_modules:
+            continue
+        if path == SANDBOX_APPLIER and sandbox_applier_ok:
             continue
         if _calls(tree, {"_approve_apply_and_commit", "_apply_mutation"}):
             fail(f"PP3: {path.relative_to(ROOT)} applies a proposal itself")

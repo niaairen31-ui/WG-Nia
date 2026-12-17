@@ -21090,6 +21090,56 @@ Deferred: Y2, the plan's model calls outside its write transaction
 dated encounters and the calendar (TICKET-0120); Play and the scene for
 the player (I); quests, debts and services on the player's side.
 
+## TICKET-0132 -- the sandbox and the Atelier (BRIEF-0132-a, BRIEF-0132-b, BRIEF-0132-c, BRIEF-0132-d, no schema change)
+
+Nia tests days in series without reviewing them, in a copy of her
+world. E1 -- `WORLD_ENGINE_ENV=sandbox` binds the engine to its own
+file, `~/.world_engine/sandbox/world_engine_sandbox.db`, and never
+combines with `WORLD_ENGINE_DATABASE_URL`; `db.IS_SANDBOX` is true there
+only. `scripts/sandbox_copy.py` replaces that file with a copy of prod
+through SQLite's backup API, into a connection on the sandbox file,
+never a rename over it (a stale `-wal` would be replayed onto the new
+file); it asks « OUI » and refuses while a cockpit answers on 8002. The
+copy is the one path that overwrites a database wholesale; it never
+writes prod. Rejected: E2, copying one world inside the prod database
+(93 cascade tables to remap, ids inside JSON; reactivation: Nia wants
+the test world and the real one side by side in one cockpit).
+
+K1 -- the sandbox cockpit listens on 8002 beside prod on 8000 (8001 is
+`.claude/launch.json`'s), refuses to start before the first copy, and
+wears « BAC À SABLE » in its header. Rejected: K2, one at a time.
+
+F1, P1 -- in the sandbox only, the worker applies a resolved day's
+`proposed` rows through `_approve_apply_and_commit` with no review
+recorded (INV-15's shape; `mutation_review.via` stays `unit|batch`), a
+`sandbox-auto` line in `creator_notes`; `entity_creation` waits for
+Création and `quest_offer_creation` for the creator's flags (INV-63); a
+failed apply stays `approved` with its error, so publication waits, as
+C1 of TICKET-0128 says. An auto-apply failure is logged, never a day
+failure. Rejected: F2, a one-click « Tout approuver » in prod; P2,
+publishing past the waiting proposals.
+
+L1, M1, G1 -- the Atelier (`/atelier`, its tab shown only in the
+sandbox) reads the active PC's days: the declaration box, or the
+current day's declaration, its narrative cut into numbered passages
+(`atelier_reads.passages`, the cut TICKET-0133 will name), « Ce qui a
+changé dans le monde » folded, what still waits for the creator, and
+« Satisfaite », which publishes the narrator's text and opens the next
+declaration. Nia writes each declaration. Rejected: L2, a section of
+Journée; M2, the effects always shown.
+
+**INV-72.** Only the sandbox applies a day's proposals unreviewed.
+Held in `.claude/rules/day-chain.md`. Gate: `sandbox_apply.py`.
+« Creator control is structural » and INV-14 name it. PP3 of
+`proposal_producers.py` names `cockpit/day_sandbox.py` as the one
+non-producing module allowed to apply, while it starts with
+`require_sandbox()` (AMENDMENT-0132-01); INV-15 says « outside the
+sandbox ».
+
+Deferred to TICKET-0133: the comment desk, its closed list, the
+« Suivi » cards, the journal (J1). To TICKET-0134: the snapshots (H1),
+« Rejouer la journée », the « règle manquante » report (D1).
+
 ---
 
 *Co-built with Claude, June 2026.*
