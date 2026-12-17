@@ -1,14 +1,16 @@
 """Database engine and session management.
 
-``WORLD_ENGINE_ENV`` (``prod`` or ``test``) is the primary, fail-closed
-resolver for the engine URL: ``prod`` resolves to the local prod SQLite
-file, ``test`` to a separate local SQLite file under a ``test/`` directory.
-``WORLD_ENGINE_DATABASE_URL``, when set to a non-empty value, is an explicit
-override that takes precedence over ``WORLD_ENGINE_ENV`` and satisfies the
-fail-closed check on its own. There is no implicit default: if neither
-variable resolves, importing this module raises ``RuntimeError``. Switching
-to PostgreSQL/Supabase means setting ``WORLD_ENGINE_DATABASE_URL`` — no
-application code changes.
+``WORLD_ENGINE_ENV`` (``prod``, ``test`` or ``sandbox``) is the primary,
+fail-closed resolver for the engine URL: ``prod`` resolves to the local prod
+SQLite file, ``test`` to a separate local SQLite file under a ``test/``
+directory, ``sandbox`` to its own file under a ``sandbox/`` directory (a
+copy of prod, TICKET-0132). ``WORLD_ENGINE_DATABASE_URL``, when set to a
+non-empty value, is an explicit override that takes precedence over
+``WORLD_ENGINE_ENV`` and satisfies the fail-closed check on its own -- but
+``sandbox`` never combines with it: both set raises. There is no implicit
+default: if neither variable resolves, importing this module raises
+``RuntimeError``. Switching to PostgreSQL/Supabase means setting
+``WORLD_ENGINE_DATABASE_URL`` — no application code changes.
 
 On SQLite, DDL participates in the surrounding transaction: a CREATE TABLE
 emitted before a failed commit is rolled back with the rest. Transactional
@@ -45,34 +47,48 @@ except ImportError:  # pragma: no cover
 # tree, so a workspace-clean (e.g. ``git clean -fdx``) can never take either.
 _PROD_DB_PATH = Path.home() / ".world_engine" / "world_engine.db"
 _TEST_DB_PATH = Path.home() / ".world_engine" / "test" / "world_engine_test.db"
+_SANDBOX_DB_PATH = Path.home() / ".world_engine" / "sandbox" / "world_engine_sandbox.db"
+
+_SANDBOX_WITH_URL = (
+    "WORLD_ENGINE_ENV=sandbox never combines with WORLD_ENGINE_DATABASE_URL. "
+    "Refusing to start."
+)
 
 
 def _resolve_database_url() -> str:
     """Resolve the engine URL, fail-closed.
 
-    Explicit ``WORLD_ENGINE_DATABASE_URL`` wins outright (override). Else
-    ``WORLD_ENGINE_ENV`` must be exactly ``prod`` or ``test``. Any other
-    state (both unset, or an unrecognized ``WORLD_ENGINE_ENV`` value) raises
-    rather than silently defaulting to prod.
+    ``WORLD_ENGINE_ENV=sandbox`` with an explicit URL raises first: nothing
+    can point the sandbox at another file. Else an explicit
+    ``WORLD_ENGINE_DATABASE_URL`` wins outright (override). Else
+    ``WORLD_ENGINE_ENV`` must be exactly ``prod``, ``test`` or ``sandbox``.
+    Any other state (both unset, or an unrecognized ``WORLD_ENGINE_ENV``
+    value) raises rather than silently defaulting to prod.
     """
+    env = os.getenv("WORLD_ENGINE_ENV")
     explicit_url = os.getenv("WORLD_ENGINE_DATABASE_URL")
+    if env == "sandbox" and explicit_url:
+        raise RuntimeError(_SANDBOX_WITH_URL)
+
     if explicit_url:
         return explicit_url
 
-    env = os.getenv("WORLD_ENGINE_ENV")
     if env == "prod":
         return f"sqlite:///{_PROD_DB_PATH}"
     if env == "test":
         return f"sqlite:///{_TEST_DB_PATH}"
+    if env == "sandbox":
+        return f"sqlite:///{_SANDBOX_DB_PATH}"
 
     raise RuntimeError(
-        "WORLD_ENGINE_ENV must be 'prod' or 'test' (or set "
+        "WORLD_ENGINE_ENV must be 'prod', 'test' or 'sandbox' (or set "
         "WORLD_ENGINE_DATABASE_URL explicitly). Refusing to start with no "
         "resolved database."
     )
 
 
 DATABASE_URL = _resolve_database_url()
+IS_SANDBOX: bool = os.getenv("WORLD_ENGINE_ENV") == "sandbox"
 
 # SQLite needs check_same_thread disabled for use across threads (e.g. FastAPI).
 _connect_args = (

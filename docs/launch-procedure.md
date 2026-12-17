@@ -56,3 +56,23 @@ reset cycle:
 $env:WORLD_ENGINE_ENV = "test"
 python scripts/reset_test.py
 ```
+
+## Sandbox
+
+The sandbox is a full copy of prod in a file of its own,
+`~/.world_engine/sandbox/world_engine_sandbox.db`, served by a cockpit on
+port 8002 (TICKET-0132). From TICKET-0132's brief B on, a day's proposals
+apply themselves there without review. Run it in a terminal of its own:
+
+```powershell
+.venv\Scripts\Activate.ps1
+$env:PYTHONPATH = "src"
+$env:WORLD_ENGINE_ENV = "sandbox"
+python scripts/sandbox_copy.py      # first time, and for a fresh copy
+python scripts/cockpit.py --ouvrir  # http://127.0.0.1:8002
+```
+
+- The copy refuses while the sandbox cockpit runs: stop it first.
+- A `WORLD_ENGINE_DATABASE_URL` set anywhere (a `.env` included) makes the
+  sandbox refuse to start: the sandbox never points at another file.
+- Prod keeps running on 8000 in its own terminal; the copy only reads it.

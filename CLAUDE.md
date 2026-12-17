@@ -40,8 +40,8 @@ and how to run things. Invariants that hold for one part of the code live in
 - **Injected context depends on the active role, never the account.** In
   player mode, never expose an NPC's secrets, others' secrets, or anything
   the player character is not meant to know.
-- Database URL resolves fail-closed from `WORLD_ENGINE_ENV=prod|test` (no
-  implicit default; `WORLD_ENGINE_DATABASE_URL` overrides) —
+- Database URL resolves fail-closed from `WORLD_ENGINE_ENV=prod|test|sandbox` (no
+  implicit default; `WORLD_ENGINE_DATABASE_URL` overrides, and `sandbox` refuses it) —
   PostgreSQL/Supabase needs only a variable change.
 - History is sacred: prefer preserving successive states over overwriting them.
 - **`--force` only deletes `proposed` rows.** Any `proposed_mutation` row
@@ -308,7 +308,7 @@ WG-Nia/
 ### How to run / test
 
 - **Install:** `python -m venv .venv`, activate, `pip install -r requirements.txt`.
-- **Database URL:** `WORLD_ENGINE_ENV=prod|test` resolves the SQLite file
+- **Database URL:** `WORLD_ENGINE_ENV=prod|test|sandbox` resolves the SQLite file
   (`docs/launch-procedure.md`); `WORLD_ENGINE_DATABASE_URL` overrides, else
   refuses to start. Every test/seed script guards the env pre-import (`env_guard.py`).
 - **Initialize:** `python scripts/init_db.py` — idempotent.
