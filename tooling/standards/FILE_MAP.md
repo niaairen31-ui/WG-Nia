@@ -287,6 +287,7 @@
 - `day_plan_finalize.py` — Plan finalizers, relocated from `cockpit/routes/day.py` for module-budget headroom (TICKET-0121, BRIEF-0121-D) -- the `day_reconcile_apply.py` precedent.
 - `day_reconcile_apply.py` — Reconciliation finalizers, relocated from `cockpit/routes/day.py` for module-budget headroom (TICKET-0077, BRIEF-0077-a) — the `models/config.py::AgendaStep` relocation precedent.
 - `day_runner.py` — One background worker plans then resolves each declared day, one at a time, in arrival order; a failure is written, never silent (TICKET-0128, B2, K1, S1, R1, L1).
+- `day_sandbox.py` — In the sandbox only, a resolved day's proposals apply themselves through the review button's own path, with no review recorded (TICKET-0132, F1, P1; INV-72).
 - `mutations.py` — Per-mutation-type canon appliers (TICKET-0027, BRIEF-0027-c).
 - `npc_group_commit.py` — The NPC group agent's row commit (TICKET-0129, BRIEF-0129-A): one staged row written to canon through the creator-direct cores, in the caller's transaction; shared by the agent's batch commit and the character approval.
 - `origin_guard.py` — Origin guard for every write route (TICKET-0098, BRIEF-0098-A, decision I1).
@@ -601,6 +602,7 @@
 - `role_closed_vocab.py` — G1 gate: the `role_change` effect resolves against `faction_role` rows case-insensitively; an undeclared role without `declare: true` whole-rejects (K1); `declare: true` on an undeclared role goes through the L2 declare-and-occupy path, never a direct write (TICKET-0024, BRIEF-0024-d — corrective, resolution moved from `faction.role_capacities` to the relational `faction_role` table).
 - `room_batch_report_only.py` — G1 check for TICKET-0042 (BRIEF-0042-e): `room_batch_author.py` writes NO canon.
 - `runtime_ddl_guard.py` — G1 check: runtime-DDL writer guard (TICKET-0044, BRIEF-0044-c — Dcol1, Dname1, Ddrop1).
+- `sandbox_apply.py` — G1 check for TICKET-0132 (BRIEF-0132-B) -- only the sandbox applies a day's proposals unreviewed (INV-72).
 - `sandbox_env.py` — G1 check for TICKET-0132 (BRIEF-0132-A) -- the sandbox environment resolves its own file, never combines with an explicit URL, and its copy replaces the sandbox file with prod's.
 - `scene_join_target.py` — G1 check for TICKET-0032 (BRIEF-0032-a) — scene/join deterministic targeted join (`target_gathering_id`).
 - `schema_0024.py` — G1 gate for TICKET-0024 schema.

@@ -6,12 +6,14 @@ paths:
   - "src/world_engine/cockpit/routes/day.py"
   - "src/world_engine/day_*.py"
   - "src/world_engine/cockpit/day_*.py"
+  - "src/world_engine/sandbox.py"
 ---
 
 # The active player character and the day chain
 
 A world may hold several player characters. The creator's cockpit acts
-for one of them, the active PC; a player acts for his own.
+for one of them, the active PC; a player acts for his own. In the
+sandbox, a resolved day's proposals apply themselves.
 
 ## Invariants
 
@@ -25,3 +27,11 @@ for one of them, the active PC; a player acts for his own.
   from the active world nor the active player character; the premise,
   the extraction, the feasibility and the presence rung receive that
   world. -- enforced by `day_chain_world.py`
+- **INV-72** Only the sandbox applies a day's proposals unreviewed:
+  `day_sandbox.auto_apply_day` starts with `require_sandbox()`
+  (`db.IS_SANDBOX`: `WORLD_ENGINE_ENV=sandbox`, never with
+  `WORLD_ENGINE_DATABASE_URL`) and applies that day's `proposed` rows
+  through `_approve_apply_and_commit` with no review, never an
+  `entity_creation` nor a `quest_offer_creation`; the day worker calls
+  it only after a resolution, only when `db.IS_SANDBOX`, and its
+  failure is never a day failure. -- enforced by `sandbox_apply.py`

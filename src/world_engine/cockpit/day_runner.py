@@ -4,7 +4,8 @@ A day module (INV-71): the world and the character come from the day.
 `cockpit/routes/day.py` is imported only inside `run_day`, never at module
 level (the routes import this module's `enqueue_day` through
 `day_declare`). Checks drive `run_day` synchronously and never start the
-thread.
+thread. In the sandbox, a resolved day's proposals then apply themselves
+(`day_sandbox`, INV-72).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Optional
 from fastapi import HTTPException
 from sqlmodel import Session, select
 
+from .. import db as _dbmod
 from ..db import engine
 from ..models import Batch, PassPlay
 from ..models import Session as GameSession
@@ -75,6 +77,17 @@ def _record_failure(batch_id: str, stage: str, exc: BaseException) -> str:
     return code
 
 
+def _auto_apply(db: Session, pass_play_id: str) -> None:
+    """The sandbox's auto-apply of a resolved day (INV-72); never a day failure."""
+    from . import day_sandbox as _sandbox
+
+    try:
+        db.expire_all()
+        _sandbox.auto_apply_day(db, pass_play_id)
+    except Exception:  # noqa: BLE001 -- the resolved day stays resolved
+        _log.exception("day_runner: auto-apply of day %s failed", pass_play_id)
+
+
 def run_day(batch_id: str) -> Optional[str]:
     """Plan then resolve one day; the failure code, or None on success or
     when there is nothing to run."""
@@ -87,6 +100,7 @@ def run_day(batch_id: str) -> Optional[str]:
             pass_play = db.exec(select(PassPlay).where(PassPlay.batch_id == batch_id)).first()
             if pass_play is None or pass_play.status not in ("submitted", "resolving"):
                 return None
+            resolved = False
             try:
                 if pass_play.status == "submitted":
                     stage = "plan"
@@ -96,10 +110,13 @@ def run_day(batch_id: str) -> Optional[str]:
                 if pass_play is not None and pass_play.status == "resolving":
                     stage = "resolve"
                     _day.resolve_day(batch_id, db)
+                    resolved = True
             except Exception as exc:  # noqa: BLE001 -- B2: every failure is written
                 db.rollback()
                 _log.warning("day_runner: day %s failed at %s: %s", batch_id, stage, exc)
                 return _record_failure(batch_id, stage, exc)
+            if resolved and _dbmod.IS_SANDBOX:
+                _auto_apply(db, pass_play.id)
         return None
     finally:
         _STATE["running"] = None
