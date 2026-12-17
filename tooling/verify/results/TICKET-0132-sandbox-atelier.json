@@ -1,0 +1,32 @@
+{
+  "ticket": "TICKET-0132-sandbox-atelier",
+  "when": "2026-12-17T19:35:39.753964+00:00",
+  "green": true,
+  "checks": [
+    {
+      "check": "sandbox_env.py",
+      "status": "PASS",
+      "msg": "PASS: sandbox_env -- the sandbox resolves its own file, refuses an explicit URL, and its copy replaces the sandbox with prod's bytes untouched"
+    },
+    {
+      "check": "sandbox_apply.py",
+      "status": "PASS",
+      "msg": "PASS: sandbox_apply -- only the sandbox applies a day's proposals, after its resolution, unreviewed, never a creation nor a quest offer (INV-72)"
+    },
+    {
+      "check": "proposal_producers.py",
+      "status": "PASS",
+      "msg": "PASS: proposal_producers -- 16 producer site(s), each naming a listed producer; code-made proposals are reviewed"
+    },
+    {
+      "check": "atelier.py",
+      "status": "PASS",
+      "msg": "PASS: atelier -- AT1-AT4: passages, states and effect labels; the active PC's days read; the Atelier routes answer only in the sandbox; the page and its sandbox chrome are built"
+    },
+    {
+      "check": "corpus_gate.py",
+      "status": "PASS",
+      "msg": "PASS: corpus_gate \u00e2\u20ac\u201d 211 check(s) discovered, 211 executed, 211 passed"
+    }
+  ]
+}
