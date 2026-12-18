@@ -42,7 +42,9 @@
 - `apply_ticket_0124_world_premise.py` — One-shot, idempotent delivery of the TICKET-0124 world premise onto the live DB (BRIEF-0124-D, P1): one new version per creator or player template, `{world_premise}` at the head of its current system text, the creator's own edits kept.
 - `apply_ticket_0126_designer_prompts.py` — One-shot, idempotent delivery of the TICKET-0126 character designer's prompt heads (creation_subject, creation_design) onto the live DB (BRIEF-0126-F).
 - `backup.py` — Timestamped, rotated backup of the live world-engine database.
+- `bench_desk.py` — Bench the desk's decision models on labelled French comments: accuracy per step, time, and the confidence floor worth setting (TICKET-0133).
 - `cockpit.py` — Launch the World Engine Cockpit on 127.0.0.1:8000 (the sandbox on 8002).
+- `desk_prompts.py` — The desk's prompt texts, in one place for the seed and the bench (TICKET-0133).
 - `export_lore_usage.py` — Export the Lore shell's usage journal as JSON Lines (TICKET-0103, BRIEF-0103-E, decision E1).
 - `init_db.py` — Initialize the World Engine database.
 - `measure_conversation_window.py` — Replay measurement for TICKET-0050 (BRIEF-0050-e) — where does NPC dialogue repetition reappear across `verbatim_turns` (K) and `word_budget`, and does a larger `repeat_last_n` help independently of K/budget?
@@ -183,6 +185,9 @@
 - `day_run_reads.py` — What the day's run looks like: its failures, what awaits publication, what a character may still declare (TICKET-0128).
 - `db.py` — Database engine and session management.
 - `debt_reads.py` — Debts: what the two surfaces read (TICKET-0110, BRIEF-0110-B, contract C-06).
+- `decision_client.py` — One closed choice asked to a model, its answer validated by code (TICKET-0133, the desk's decisions).
+- `desk_kinds.py` — The desk's closed list: every kind of correction the Atelier's agent may propose, and the confidence floor under which it asks the creator (TICKET-0133, C1, N1, O1).
+- `desk_questions.py` — The desk's questions: each decision as one closed choice, worded once for the agent and the bench (TICKET-0133, C1, O1).
 - `draft_world.py` — What a draft adds from its world -- the names it may cite, the fields it fills, and code's judgment of its answer (TICKET-0124, BRIEF-0124-G; A2, G2).
 - `encounters.py` — Encounter registry writer and reads (TICKET-0091, BRIEF-0091-C, C-07).
 - `entity_author.py` — AI entity-authoring assistant (NPC, Location) — BRIEF-24, BRIEF-25.
@@ -483,6 +488,7 @@
 - `day_schema.py` — G1 check for TICKET-0128 (BRIEF-0128-A) -- schema v2.34: the active player character, the day's pin, its publication and its failures.
 - `debts.py` — G1 check for TICKET-0110 -- debts and services.
 - `decisions_index.py` — Regenerate-and-diff gate: the committed DECISIONS_INDEX.md must equal a fresh regeneration from ARCHITECTURE_DECISIONS.md, and every header added since the grandfathered baseline must match the strict header pattern.
+- `desk_decisions.py` — G1 check for TICKET-0133 (BRIEF-0133-A) -- the desk's closed list, its questions and its decision client hold together, and the bench asks the same questions with nothing but Ollama.
 - `door_coverage.py` — G1 check for TICKET-0039 (BRIEF-0039-e) — door coverage invariant.
 - `door_distinct_points.py` — L1 check for TICKET-0040 (BRIEF-0040-e) — door distinct-point invariant.
 - `door_terminal.py` — G1 check: door terminality + orchestration-only guards (TICKET-0034, BRIEF-0034-b).

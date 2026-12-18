@@ -1,0 +1,49 @@
+{
+  "about": "Banc d'essai du guichet (TICKET-0133). Corrige librement les commentaires et les étiquettes : seul ton français compte. 'sorte' est la bonne sorte, 'recit' dit si le passage doit être réécrit aussi, 'cible' est la bonne fiche, 'fait' le bon fait.",
+  "passages": {
+    "1": "[RÉUSSITE] Millys pousse la porte de l'atelier d'alchimie avant l'aube. Ailin l'attend déjà, sa cape bleue jetée sur l'épaule, et lui tend un mortier sans un mot. La matinée passe à broyer des racines de lune.",
+    "2": "[PARTIEL] À l'intendance, Maelis compte les herbes séchées d'un geste sec. Elle en accepte la moitié et refuse le reste. Près du portail, un garde ricane en regardant Millys ramasser son panier.",
+    "3": "[ÉCHEC] Sur le terrain d'entraînement, Doran la désarme trois fois. Il la traite de paysanne, puis soulève d'une main le rocher des anciens pour l'impressionner. Millys quitte le terrain sans répondre."
+  },
+  "entites": ["Millys", "Ailin", "Maelis", "Doran", "Atelier d'alchimie", "Intendance", "Terrain d'entraînement", "Secte du Phoenix"],
+  "faits": {
+    "Ailin": ["Tenue : Une cape bleue et des gants tachés.", "Physique : Petite, les cheveux courts et gris.", "Caractère : Sévère avec tout le monde.", "Aversion : Elle a peur du feu."],
+    "Maelis": ["Tenue : Une robe grise à col haut.", "Description : L'intendante de la Secte.", "Caractère : Avare et méfiante."],
+    "Doran": ["Physique : Grand, une cicatrice au menton.", "Caractère : Arrogant.", "Histoire : Il vient d'une famille noble ruinée."],
+    "Atelier d'alchimie": ["Description : Une salle basse et sans fenêtre.", "Coutume : On y entre pieds nus."]
+  },
+  "cas": [
+    {"id": "c01", "passage": "1", "commentaire": "Sa cape est rouge, pas bleue.", "sorte": "fait_modifier", "recit": "oui", "cible": "Ailin", "fait": "Tenue : Une cape bleue et des gants tachés."},
+    {"id": "c02", "passage": "1", "commentaire": "Je veux plus de détails sur l'atelier, les odeurs, la chaleur", "sorte": "passage", "recit": null, "cible": null, "fait": null},
+    {"id": "c03", "passage": "3", "commentaire": "Il aurait jamais dû être capable de soulever ce rocher, c'est impossible à son niveau", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
+    {"id": "c04", "passage": "2", "commentaire": "Le garde mérite une vraie fiche, je veux le revoir", "sorte": "personnage_creer", "recit": "non", "cible": null, "fait": null},
+    {"id": "c05", "passage": "2", "commentaire": "Le garde c'est Bram en fait", "sorte": "personnage_rattacher", "recit": "oui", "cible": null, "fait": null},
+    {"id": "c06", "passage": "3", "commentaire": "trop méchant, adoucis le dialogue de Doran", "sorte": "passage", "recit": null, "cible": null, "fait": null},
+    {"id": "c07", "passage": "1", "commentaire": "Ailin n'a pas peur du feu, enlève ça, elle est alchimiste", "sorte": "fait_retirer", "recit": "non", "cible": "Ailin", "fait": "Aversion : Elle a peur du feu."},
+    {"id": "c08", "passage": "2", "commentaire": "Change le nom de Maelis pour Maëlle", "sorte": "renommer", "recit": "oui", "cible": "Maelis", "fait": null},
+    {"id": "c09", "passage": "3", "commentaire": "Après ça Doran devrait commencer à respecter Millys un peu", "sorte": "relation", "recit": "non", "cible": "Doran", "fait": null},
+    {"id": "c10", "passage": "1", "commentaire": "On devrait savoir que l'atelier a brûlé il y a dix ans", "sorte": "fait_ajouter", "recit": "non", "cible": "Atelier d'alchimie", "fait": null},
+    {"id": "c11", "passage": "2", "commentaire": "Maelis est pas avare, elle est juste débordée", "sorte": "fait_modifier", "recit": "non", "cible": "Maelis", "fait": "Caractère : Avare et méfiante."},
+    {"id": "c12", "passage": "2", "commentaire": "Elle devrait lui donner 10 pièces pour les herbes", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
+    {"id": "c13", "passage": "3", "commentaire": "Trop court. Décris le combat un peu plus, on comprend pas comment elle perd", "sorte": "passage", "recit": null, "cible": null, "fait": null},
+    {"id": "c14", "passage": "1", "commentaire": "L'atelier a des grandes fenêtres", "sorte": "fait_modifier", "recit": "non", "cible": "Atelier d'alchimie", "fait": "Description : Une salle basse et sans fenêtre."},
+    {"id": "c15", "passage": "3", "commentaire": "Doran a une cicatrice sur la joue, pas au menton", "sorte": "fait_modifier", "recit": "non", "cible": "Doran", "fait": "Physique : Grand, une cicatrice au menton."},
+    {"id": "c16", "passage": "1", "commentaire": "Ajoute qu'Ailin a déjà été l'élève du fondateur", "sorte": "fait_ajouter", "recit": "non", "cible": "Ailin", "fait": null},
+    {"id": "c17", "passage": "2", "commentaire": "Maelis devrait avoir peur de Millys maintenant", "sorte": "relation", "recit": "non", "cible": "Maelis", "fait": null},
+    {"id": "c18", "passage": "3", "commentaire": "Crée-moi un ami de Doran, un grand maigre qui le suit partout", "sorte": "personnage_creer", "recit": "non", "cible": null, "fait": null},
+    {"id": "c19", "passage": "1", "commentaire": "Les racines de lune ça devrait être une ressource qu'elle garde dans son inventaire", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
+    {"id": "c20", "passage": "2", "commentaire": "enlève le ricanement, je trouve ça cliché", "sorte": "passage", "recit": null, "cible": null, "fait": null},
+    {"id": "c21", "passage": "1", "commentaire": "Ailin est grande et elle a les cheveux longs", "sorte": "fait_modifier", "recit": "non", "cible": "Ailin", "fait": "Physique : Petite, les cheveux courts et gris."},
+    {"id": "c22", "passage": "3", "commentaire": "J'aime pas le nom Doran, mets Dorian", "sorte": "renommer", "recit": "oui", "cible": "Doran", "fait": null},
+    {"id": "c23", "passage": "2", "commentaire": "Tout le monde dit que Maelis garde les meilleures herbes pour elle", "sorte": "fait_ajouter", "recit": "non", "cible": "Maelis", "fait": null},
+    {"id": "c24", "passage": "3", "commentaire": "Il faudrait un rang plus élevé pour avoir le droit d'entrer sur le terrain", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
+    {"id": "c25", "passage": "3", "commentaire": "Sa famille est pas ruinée, enlève ce bout là de son histoire", "sorte": "fait_retirer", "recit": "non", "cible": "Doran", "fait": "Histoire : Il vient d'une famille noble ruinée."},
+    {"id": "c26", "passage": "1", "commentaire": "Ailin parle trop peu, fais lui dire une phrase au début", "sorte": "passage", "recit": null, "cible": null, "fait": null},
+    {"id": "c27", "passage": "1", "commentaire": "Personne enlève ses souliers dans l'atelier, ça sert à rien cette coutume là", "sorte": "fait_retirer", "recit": "non", "cible": "Atelier d'alchimie", "fait": "Coutume : On y entre pieds nus."},
+    {"id": "c28", "passage": "2", "commentaire": "Elle porte une robe verte avec des broderies de phoenix", "sorte": "fait_modifier", "recit": "non", "cible": "Maelis", "fait": "Tenue : Une robe grise à col haut."},
+    {"id": "c29", "passage": "3", "commentaire": "Ailin et Doran se détestent, ça devrait paraître", "sorte": "relation", "recit": "non", "cible": "Ailin", "fait": null},
+    {"id": "c30", "passage": "2", "commentaire": "Je veux une quête pour récupérer les herbes refusées", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
+    {"id": "c31", "passage": "2", "commentaire": "Le garde au portail, c'est le même que celui du terrain d'entraînement, Bram", "sorte": "personnage_rattacher", "recit": "oui", "cible": null, "fait": null},
+    {"id": "c32", "passage": "3", "commentaire": "Annule la perte, elle aurait pas dû perdre ce combat", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null}
+  ]
+}

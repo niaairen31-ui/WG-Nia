@@ -132,6 +132,40 @@ def chat(
     return strip_think(content)
 
 
+def system_one(
+    model: str,
+    state: dict,
+    questions: dict,
+    host: str = OLLAMA_HOST,
+    timeout: float = 120.0,
+) -> dict:
+    """Ask a decision model (Ollama >= 0.35, `/v1/systemone`); return its
+    `answers`, keyed by question name. Transport only: the caller validates
+    each answer against its options (`decision_client`)."""
+    url = f"{host}/v1/systemone"
+    data = json.dumps({"model": model, "state": state, "questions": questions}).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        if exc.code == 404:
+            raise OllamaError(
+                f"Model '{model}' is not available for decisions. Pull it first "
+                f"(`ollama pull {model}`) and check that Ollama is 0.35.1 or later."
+            ) from exc
+        raise OllamaError(f"Ollama returned HTTP {exc.code}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise _connection_error(host, exc.reason) from exc
+    except OSError as exc:
+        raise _connection_error(host, exc) from exc
+    answers = body.get("answers") if isinstance(body, dict) else None
+    if not isinstance(answers, dict):
+        raise OllamaError("Ollama's decision answer holds no `answers` object.")
+    return answers
+
+
 class _StreamThinkFilter:
     """Stateful streaming filter that suppresses the <think>…</think> block.
 
