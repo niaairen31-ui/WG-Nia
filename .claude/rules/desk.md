@@ -5,6 +5,9 @@ paths:
   - "src/world_engine/journal_db.py"
   - "src/world_engine/models/journal.py"
   - "src/world_engine/writes/journal.py"
+  - "src/world_engine/cockpit/desk_apply.py"
+  - "src/world_engine/cockpit/routes/desk*.py"
+  - "frontend/src/atelier/*"
   - "scripts/desk_prompts.py"
   - "scripts/bench_desk.py"
 ---
@@ -24,3 +27,10 @@ and one value of `PROPOSAL_KINDS` (a journal schema change).
   leaves it, and « Recopier » never touches it. Its rows are written only
   by `writes/journal.py`. Prod reads and answers its cards, nothing else.
   -- enforced by `desk_journal.py`
+- **INV-74** The desk changes the world only on the creator's click, and
+  only in the sandbox: `desk_apply.accept` starts with `require_sandbox()`
+  and is the one caller of `APPLIERS`, whose keys are the closed list;
+  reading a comment writes the journal alone. A model picks by code among
+  options the code drew; under `CONFIDENCE_FLOOR` the creator is asked.
+  A request outside the list becomes a card, never a write.
+  -- enforced by `desk_agent.py`, `desk_apply.py`
