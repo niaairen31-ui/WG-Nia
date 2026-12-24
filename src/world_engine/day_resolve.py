@@ -155,6 +155,9 @@ class FactSheet:
     knowledge_deltas: tuple = field(default_factory=tuple)
     skill_deltas: tuple = field(default_factory=tuple)
     authorised_names: frozenset[str] = field(default_factory=frozenset)
+    # TICKET-0133 (I1): what the day's character sees of himself and of each
+    # named person -- (name, text) -- added by `day_appearance`.
+    appearances: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -543,4 +546,5 @@ def fact_sheet_dict(fact_sheet: FactSheet) -> dict:
         "locations": [{"id": r.entity_id, "name": r.name} for r in fact_sheet.locations],
         "role_hints": list(fact_sheet.role_hints),
         "authorised_names": sorted(fact_sheet.authorised_names),
+        "appearances": [{"name": name, "text": text} for name, text in fact_sheet.appearances],
     }

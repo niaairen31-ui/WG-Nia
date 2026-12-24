@@ -49,10 +49,13 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, inspect
 from sqlmodel import Session, SQLModel, select
 
+from .. import db as _dbmod
 from .. import schema_reconcile
 from ..db import engine
+from ..journal_db import ensure_journal, open_journal
 from ..models import LinkBatch, LinkBatchRow, NpcBatch, NpcBatchRow, SchemaMeta
 from ..schema_version import EXPECTED_STATIC_SCHEMA_VERSION
+from ..writes.journal import sweep_interrupted
 from . import crud as _crud
 from .day_runner import interrupt_stale_days, start_day_runner
 from .origin_guard import origin_guard
@@ -64,6 +67,8 @@ from .routes import creator as _routes_creator
 from .routes import day as _routes_day
 from .routes import day_runs as _routes_day_runs
 from .routes import debts as _routes_debts
+from .routes import desk as _routes_desk
+from .routes import desk_cards as _routes_desk_cards
 from .routes import event_types as _routes_event_types
 from .routes import dashboard as _routes_dashboard
 from .routes import link_agent as _routes_link_agent
@@ -145,6 +150,8 @@ app.include_router(_routes_day.router)
 app.include_router(_routes_active_pc.router)
 app.include_router(_routes_day_runs.router)
 app.include_router(_routes_atelier.router)
+app.include_router(_routes_desk.router)
+app.include_router(_routes_desk_cards.router)
 app.include_router(_routes_regions.router)
 app.include_router(_routes_prompts.router)
 app.include_router(_routes_mutations.router)
@@ -295,6 +302,18 @@ def _check_frontend_build_on_startup() -> None:
             "`npm run build` in frontend/ (the output is committed; an "
             "empty tree means a bad checkout, not a missing build step)."
         )
+
+
+@app.on_event("startup")
+def _sweep_desk_on_startup() -> None:
+    """TICKET-0133 (J1): in the sandbox, the journal exists and what a
+    stopped server left half done is answerable again."""
+    if not _dbmod.IS_SANDBOX:
+        return
+    ensure_journal()
+    with open_journal() as jdb:
+        sweep_interrupted(jdb)
+        jdb.commit()
 
 
 @app.on_event("startup")

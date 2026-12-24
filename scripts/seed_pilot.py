@@ -22,6 +22,7 @@ from typing import Optional
 SRC = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC))
 
+import desk_prompts  # noqa: E402
 from sqlmodel import Session, select  # noqa: E402
 
 from world_engine import models as m  # noqa: E402
@@ -2707,6 +2708,63 @@ CHARACTER_DESIGNER_PROMPT_HEADS = (
 )
 
 
+# ----- prompt templates: the Atelier's desk (TICKET-0133, BRIEF-0133-C) -----
+# Texts in scripts/desk_prompts.py, shared with scripts/bench_desk.py. Called by
+# desk_agent (the decisions) and desk_writer (the words).
+DESK_PROMPT_HEADS = (
+    dict(
+        id="pt-desk-decision",
+        name="Guichet — une décision",
+        usage="desk_decision",
+        world_id=None,
+        system_prompt=desk_prompts.DESK_DECISION_SYSTEM_PROMPT,
+        user_template=desk_prompts.DESK_DECISION_USER_TEMPLATE,
+        variables=["state", "question", "options"],
+        destination="local",
+    ),
+    dict(
+        id="pt-desk-passage",
+        name="Guichet — réécrire un passage",
+        usage="desk_passage",
+        world_id=None,
+        system_prompt=desk_prompts.DESK_PASSAGE_SYSTEM_PROMPT,
+        user_template=desk_prompts.DESK_PASSAGE_USER_TEMPLATE,
+        variables=["passage", "comment", "correction"],
+        destination="local",
+    ),
+    dict(
+        id="pt-desk-fact",
+        name="Guichet — écrire un fait",
+        usage="desk_fact",
+        world_id=None,
+        system_prompt=desk_prompts.DESK_FACT_SYSTEM_PROMPT,
+        user_template=desk_prompts.DESK_FACT_USER_TEMPLATE,
+        variables=["entity", "facet", "before", "comment", "passage"],
+        destination="local",
+    ),
+    dict(
+        id="pt-desk-name",
+        name="Guichet — le nouveau nom",
+        usage="desk_name",
+        world_id=None,
+        system_prompt=desk_prompts.DESK_NAME_SYSTEM_PROMPT,
+        user_template=desk_prompts.DESK_NAME_USER_TEMPLATE,
+        variables=["entity", "comment"],
+        destination="local",
+    ),
+    dict(
+        id="pt-desk-card",
+        name="Guichet — la fiche de Suivi",
+        usage="desk_card",
+        world_id=None,
+        system_prompt=desk_prompts.DESK_CARD_SYSTEM_PROMPT,
+        user_template=desk_prompts.DESK_CARD_USER_TEMPLATE,
+        variables=["kinds", "comment", "passage"],
+        destination="local",
+    ),
+)
+
+
 # ----- day chain prompt text (TICKET-0075; hoisted to module level, TICKET-0076) -----
 # ----- prompt template: day plan emission (TICKET-0075, BRIEF-0075-b) ---
 # usage = "day_plan". world_id = NULL. ONE call (F1): the model proposes
@@ -3736,6 +3794,8 @@ def seed(session: Session) -> None:
     for entry in QUEST_DESIGNER_PROMPT_HEADS:  # TICKET-0121 (BRIEF-0121-E)
         upsert_prompt_template(session, **entry)
     for entry in QUEST_TRIAL_PROMPT_HEADS:  # TICKET-0116 (BRIEF-0116-E)
+        upsert_prompt_template(session, **entry)
+    for entry in DESK_PROMPT_HEADS:  # TICKET-0133 (BRIEF-0133-C)
         upsert_prompt_template(session, **entry)
     for entry in CHARACTER_DESIGNER_PROMPT_HEADS:  # TICKET-0126 (BRIEF-0126-F)
         upsert_prompt_template(session, **entry)

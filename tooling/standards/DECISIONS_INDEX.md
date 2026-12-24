@@ -394,3 +394,4 @@ Source: tooling/standards/ARCHITECTURE_DECISIONS.md (byte-intact archive)
 | 21004 | TICKET-0131 -- one reader for a failed request's body (BRIEF-0131-a, no schema change) | BRIEF-0131-a |  |
 | 21027 | TICKET-0128 -- the player's day and the active player character (BRIEF-0128-a, BRIEF-0128-b, BRIEF-0128-c, BRIEF-0128-d, BRIEF-0128-e, BRIEF-0128-f, BRIEF-0128-g, schema v2.34) | BRIEF-0128-a, BRIEF-0128-b, BRIEF-0128-c, BRIEF-0128-d, BRIEF-0128-e, BRIEF-0128-f, BRIEF-0128-g | v2.34 |
 | 21093 | TICKET-0132 -- the sandbox and the Atelier (BRIEF-0132-a, BRIEF-0132-b, BRIEF-0132-c, BRIEF-0132-d, no schema change) | BRIEF-0132-a, BRIEF-0132-b, BRIEF-0132-c, BRIEF-0132-d |  |
+| 21143 | TICKET-0133 -- the Atelier's desk (BRIEF-0133-a, BRIEF-0133-b, BRIEF-0133-c, BRIEF-0133-d, BRIEF-0133-e, BRIEF-0133-f, BRIEF-0133-g, no schema change) | BRIEF-0133-a, BRIEF-0133-b, BRIEF-0133-c, BRIEF-0133-d, BRIEF-0133-e, BRIEF-0133-f, BRIEF-0133-g |  |

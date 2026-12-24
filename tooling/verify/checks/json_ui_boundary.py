@@ -127,6 +127,9 @@ JSON_COLUMN_ALLOWLIST = {
     # TICKET-0121 (BRIEF-0121-B, L1): a request's former states -- an audit
     # snapshot, never rendered in any UI surface (the change_history posture).
     "QuestRequest.change_history",
+    # TICKET-0133 (BRIEF-0133-B): what « Accepter » runs for a desk proposal;
+    # the page shows its title and its before/after texts, never this column.
+    "DeskProposal.payload",
 }
 
 
@@ -192,7 +195,7 @@ def _scan_json_columns_one(rel: str, src: str) -> dict[str, int]:
     found: dict[str, int] = {}
 
     for lineno, line in enumerate(lines, 1):
-        class_match = re.match(r"class (\w+)\(SQLModel", line)
+        class_match = re.match(r"class (\w+)\((?:SQLModel|JournalBase)\b", line)
         if class_match:
             current_class = class_match.group(1)
             current_field = None

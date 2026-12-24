@@ -41,8 +41,11 @@
 - `apply_ticket_0121_select_prompt.py` — One-shot, idempotent delivery of the TICKET-0121 plan-selection prompt update onto the live DB (BRIEF-0121-D, K1): the selection answers a third thing -- `route`, "plan" or "quest" -- when the declaration attaches to no open plan, and is called on every declaration (an empty plan list included).
 - `apply_ticket_0124_world_premise.py` — One-shot, idempotent delivery of the TICKET-0124 world premise onto the live DB (BRIEF-0124-D, P1): one new version per creator or player template, `{world_premise}` at the head of its current system text, the creator's own edits kept.
 - `apply_ticket_0126_designer_prompts.py` — One-shot, idempotent delivery of the TICKET-0126 character designer's prompt heads (creation_subject, creation_design) onto the live DB (BRIEF-0126-F).
+- `apply_ticket_0133_desk_prompts.py` — One-shot, idempotent delivery of the TICKET-0133 desk's prompt heads (desk_decision, desk_passage, desk_fact, desk_name, desk_card) onto the live DB (BRIEF-0133-C).
 - `backup.py` — Timestamped, rotated backup of the live world-engine database.
+- `bench_desk.py` — Bench the desk's decision models on labelled French comments: accuracy per step, time, and the confidence floor worth setting (TICKET-0133).
 - `cockpit.py` — Launch the World Engine Cockpit on 127.0.0.1:8000 (the sandbox on 8002).
+- `desk_prompts.py` — The desk's prompt texts, in one place for the seed and the bench (TICKET-0133).
 - `export_lore_usage.py` — Export the Lore shell's usage journal as JSON Lines (TICKET-0103, BRIEF-0103-E, decision E1).
 - `init_db.py` — Initialize the World Engine database.
 - `measure_conversation_window.py` — Replay measurement for TICKET-0050 (BRIEF-0050-e) — where does NPC dialogue repetition reappear across `verbatim_turns` (K) and `word_budget`, and does a larger `repeat_last_n` help independently of K/budget?
@@ -166,6 +169,7 @@
 - `dashboard_deferrals.py` — The deferrals the creator watches: each rejected or deferred choice whose reactivation condition she approved, where it is declared, and the dashboard metric that watches it, if any (TICKET-0115, BRIEF-0115-D; decisions F2, K2 and L of the conditions series' dashboard).
 - `dashboard_export.py` — The dashboard's export: everything a deeper analysis needs, between two real-world dates, as one JSON document for a Claude Code session (TICKET-0115, BRIEF-0115-D; decisions E2, I1, J1 and M1 of the conditions series' dashboard).
 - `dashboard_metrics.py` — The creator's dashboard: a registry of metrics in code, each a question in French, its computation over relational columns, and the decision codes it watches (TICKET-0115, BRIEF-0115-D; decisions H1, D1, E2 and M1 of the conditions series' dashboard).
+- `day_appearance.py` — What the day's character sees of the people the narrator may name: their `physique` and `tenue`, as he knows them (TICKET-0133, I1).
 - `day_choice.py` — Model choice among narrowed candidates (TICKET-0094, H2).
 - `day_concordance.py` — Concordance and germ emission (TICKET-0075, BRIEF-0075-c — decision C1: **the resolver never authors**; robustness and casting, TICKET-0081, BRIEF-0081-a — decisions G2, C2-partition, F1, E2c).
 - `day_events.py` — Journée proposes the event a completed step's objective names (TICKET-0119, BRIEF-0119-F; decisions Bt1, M-c and V1 of the conditions series).
@@ -183,6 +187,14 @@
 - `day_run_reads.py` — What the day's run looks like: its failures, what awaits publication, what a character may still declare (TICKET-0128).
 - `db.py` — Database engine and session management.
 - `debt_reads.py` — Debts: what the two surfaces read (TICKET-0110, BRIEF-0110-B, contract C-06).
+- `decision_client.py` — One closed choice asked to a model, its answer validated by code (TICKET-0133, the desk's decisions).
+- `desk_agent.py` — The desk's agent: it reads one comment as a chain of closed choices, then has the corrections written, as proposals only (TICKET-0133, C1, E1′, O1).
+- `desk_day.py` — The day the desk reads: its passages as corrected, its people, its open germs, and the fiches a comment may be about (TICKET-0133).
+- `desk_kinds.py` — The desk's closed list: every kind of correction the Atelier's agent may propose, and the confidence floor under which it asks the creator (TICKET-0133, C1, N1, O1).
+- `desk_questions.py` — The desk's questions: each decision as one closed choice, worded once for the agent and the bench (TICKET-0133, C1, O1).
+- `desk_reads.py` — What the desk shows: a day's thread, its passages as corrected, and the « Suivi » cards (TICKET-0133).
+- `desk_ticket.py` — The text « Accepter » gives on a « Suivi » card: one request outside the desk's list, ready to paste in the planning chat (TICKET-0133, C1).
+- `desk_writer.py` — The desk's words: the passage, the fact, the name and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
 - `draft_world.py` — What a draft adds from its world -- the names it may cite, the fields it fills, and code's judgment of its answer (TICKET-0124, BRIEF-0124-G; A2, G2).
 - `encounters.py` — Encounter registry writer and reads (TICKET-0091, BRIEF-0091-C, C-07).
 - `entity_author.py` — AI entity-authoring assistant (NPC, Location) — BRIEF-24, BRIEF-25.
@@ -201,6 +213,7 @@
 - `geometry.py` — Pure collision geometry for the spatial workstream (TICKET-0030, BRIEF-0030-a).
 - `holdings.py` — Who holds how many of an item (TICKET-0109, BRIEF-0109-A, A1).
 - `interpreter_events.py` — The condition interpreter's `event` leaves (TICKET-0114, BRIEF-0114-F; decision R1 of the conditions series).
+- `journal_db.py` — The desk journal's engine: one SQLite file beside the sandbox, opened by the sandbox and by prod, never the world's database (TICKET-0133, J1, R2).
 - `knowledge_resolve.py` — Scoped default knowledge-level resolution (TICKET-0082, BRIEF-0082-c, G2a), dated by contact (TICKET-0105, BRIEF-0105-D, B5).
 - `ledger.py` — Read helpers for the `ledger` table (BRIEF-18).
 - `link_author.py` — NPC link agent — roster resolution, pair-pass orchestration, coherence pass, and journal substrate (TICKET-0036, BRIEF-0036-a/b/c).
@@ -289,6 +302,7 @@
 - `day_reconcile_apply.py` — Reconciliation finalizers, relocated from `cockpit/routes/day.py` for module-budget headroom (TICKET-0077, BRIEF-0077-a) — the `models/config.py::AgendaStep` relocation precedent.
 - `day_runner.py` — One background worker plans then resolves each declared day, one at a time, in arrival order; a failure is written, never silent (TICKET-0128, B2, K1, S1, R1, L1).
 - `day_sandbox.py` — In the sandbox only, a resolved day's proposals apply themselves through the review button's own path, with no review recorded (TICKET-0132, F1, P1; INV-72).
+- `desk_apply.py` — « Accepter » at the desk: one proposal the creator accepted, written through the creator's own paths, in the sandbox only (TICKET-0133, E1′; INV-74).
 - `mutations.py` — Per-mutation-type canon appliers (TICKET-0027, BRIEF-0027-c).
 - `npc_group_commit.py` — The NPC group agent's row commit (TICKET-0129, BRIEF-0129-A): one staged row written to canon through the creator-direct cores, in the caller's transaction; shared by the agent's batch commit and the character approval.
 - `origin_guard.py` — Origin guard for every write route (TICKET-0098, BRIEF-0098-A, decision I1).
@@ -339,6 +353,8 @@
 - `day.py` — Day declaration, plan-emission and resolution routes (TICKET-0075, BRIEF-0075-a — the declaration socle: plumbing only; BRIEF-0075-b — plan emission and budget; BRIEF-0075-c — extraction and concordance; BRIEF-0075-d — resolution, the fact sheet and narration; BRIEF-0075-g — the feasibility veto, decision Y1).
 - `day_runs.py` — The creator's view of the day worker: failed days, relaunch, abandon, what runs now (TICKET-0128, M1, Z1, Y1).
 - `debts.py` — Debt routes (TICKET-0110, BRIEF-0110-B, contract C-07).
+- `desk.py` — The desk's routes: the thread of one day, its comments, the answers to its questions, its proposals and its unnamed people (TICKET-0133, C1, N1, O1, P1).
+- `desk_cards.py` — The desk's « Suivi » cards: the requests outside the closed list, read and answered from the sandbox and from prod alike (TICKET-0133, C1, R2).
 - `event_types.py` — The event journal's vocabulary routes (TICKET-0114, BRIEF-0114-B; decisions B1, C1, D1, T3 and W1 of the conditions series) -- creator CRUD, a sanctioned canon-write path:
 - `link_agent.py` — NPC link agent — batch staging lifecycle, pair-pass, coherence pass and commit routes (TICKET-0036, BRIEF-0036-a/b/c).
 - `lore.py` — Lore consultation routes (TICKET-0085, BRIEF-0085-c).
@@ -374,6 +390,7 @@
 - `canon_skill.py` — Canon SQLModel table classes — skill domain, extracted from ``canon.py`` (TICKET-0126, BRIEF-0126-A) to keep each stratum module under the `module_budget.py` line cap.
 - `config.py` — Conversation-window curated config (TICKET-0050, BRIEF-0050-a); `AgendaStep` (TICKET-0075, BRIEF-0075-b); `condition` and `condition_node` (TICKET-0111, BRIEF-0111-C), which replaced `agenda_step_requirement`.
 - `ephemeral.py` — Ephemeral SQLModel table classes — session/scene-lifetime tables (TICKET-0028, BRIEF-0028-c — package split of the former flat ``models.py``, by schema stratum).
+- `journal.py` — The desk journal's tables (TICKET-0133, J1): comments, the decisions they took, the proposals they gave and the « Suivi » cards -- in a file of their own beside the sandbox, never in the world's database.
 - `observation.py` — Observation SQLModel table classes (TICKET-0051, schema v1.90).
 - `pc_drafts.py` — A player's character draft (schema v2.32, TICKET-0126, BRIEF-0126-B, B1) -- non-canon, pending: nothing here reaches canon before the creator approves it (TICKET-0129).
 - `pipeline.py` — Pipeline-internal SQLModel table classes — prompt/pipeline/approval machinery (TICKET-0028, BRIEF-0028-c — package split of the former flat ``models.py``, by schema stratum).
@@ -402,6 +419,7 @@
 - `facts.py` — `fact`/`fact_participant`/`fact_default` canon-write chokepoint (TICKET-0082, BRIEF-0082-b; `fact_default` added at BRIEF-0082-c).
 - `goals_agendas.py` — `npc_goal`/`goal_prerequisite`/`agenda`/`agenda_step`/`goal_agenda_link` canon-write chokepoints (TICKET-0028, BRIEF-0028-b — decomposed from `writes.py`).
 - `items.py` — `item_holding`: the one writer (TICKET-0109, BRIEF-0109-A, A1).
+- `journal.py` — The writers of the desk journal (TICKET-0133, J1): every row of `models/journal.py` is written here, and nowhere else.
 - `knowledge.py` — `knowledge` canon-write chokepoint (TICKET-0028, BRIEF-0028-b — decomposed from `writes.py`).
 - `lore_entries.py` — The lore source record's writer (TICKET-0098, BRIEF-0098-B/-C, C-04).
 - `lore_usage.py` — The Lore shell's usage journal writer (TICKET-0103, BRIEF-0103-A, C-01).
@@ -463,6 +481,7 @@
 - `creator_review_ui.py` — G1 check for TICKET-0129 -- the creator's review section and the player's returned and accepted states are wired.
 - `dashboard_registry.py` — G1 check for TICKET-0115 -- the dashboard is a registry in code: its metrics read relational columns only, its deferrals point at the passage that declares them, and its export carries what the tab does not show.
 - `dashboard_tab.py` — G1 check for TICKET-0115 -- the « Suivi » tab shows the dashboard's metrics and deferrals, exports the same scope, and warns that the export holds secrets.
+- `day_appearance.py` — G1 check for TICKET-0133 (BRIEF-0133-E) -- the narrator is told what the day's character sees of himself and of the people he may name, and nothing he does not know (I1).
 - `day_chain_world.py` — G1 check for TICKET-0128 (BRIEF-0128-D) -- the day chain takes its world and its character from the day, never from the active world (INV-71).
 - `day_choice.py` — G1 check for TICKET-0094 — Concordance H2, the model chooses and the code judges.
 - `day_concordance.py` — Structural gate for the extraction-and-concordance step (TICKET-0075, BRIEF-0075-c — decision C1: the resolver never authors).
@@ -483,6 +502,12 @@
 - `day_schema.py` — G1 check for TICKET-0128 (BRIEF-0128-A) -- schema v2.34: the active player character, the day's pin, its publication and its failures.
 - `debts.py` — G1 check for TICKET-0110 -- debts and services.
 - `decisions_index.py` — Regenerate-and-diff gate: the committed DECISIONS_INDEX.md must equal a fresh regeneration from ARCHITECTURE_DECISIONS.md, and every header added since the grandfathered baseline must match the strict header pattern.
+- `desk_agent.py` — G1 check for TICKET-0133 (BRIEF-0133-C) -- the desk reads a comment as closed choices, asks the creator on a doubt, proposes and never applies (INV-74).
+- `desk_apply.py` — G1 check for TICKET-0133 (BRIEF-0133-D) -- a proposal reaches the world only by the creator's click, in the sandbox only, through the creator's own paths (INV-74).
+- `desk_cards.py` — G1 check for TICKET-0133 (BRIEF-0133-G) -- a request outside the desk's list is a card in « Suivi », in the sandbox and in prod, and « Accepté » gives a text to paste (C1, R2).
+- `desk_decisions.py` — G1 check for TICKET-0133 (BRIEF-0133-A) -- the desk's closed list, its questions and its decision client hold together, and the bench asks the same questions with nothing but Ollama.
+- `desk_journal.py` — G1 check for TICKET-0133 (BRIEF-0133-B) -- the desk journal is a file of its own that survives « Recopier », with its own schema, version and writers (INV-73).
+- `desk_ui.py` — G1 check for TICKET-0133 (BRIEF-0133-F) -- the Atelier shows the desk: passages to comment, proposals under each comment, people without a fiche, and the closed list as served.
 - `door_coverage.py` — G1 check for TICKET-0039 (BRIEF-0039-e) — door coverage invariant.
 - `door_distinct_points.py` — L1 check for TICKET-0040 (BRIEF-0040-e) — door distinct-point invariant.
 - `door_terminal.py` — G1 check: door terminality + orchestration-only guards (TICKET-0034, BRIEF-0034-b).

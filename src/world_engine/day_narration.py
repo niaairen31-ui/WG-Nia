@@ -112,6 +112,10 @@ def _render_fact_sheet(fact_sheet: FactSheet) -> str:
         lines.append("Personnes nommables : " + ", ".join(r.name for r in fact_sheet.npcs) + ".")
     if fact_sheet.locations:
         lines.append("Lieux nommables : " + ", ".join(r.name for r in fact_sheet.locations) + ".")
+    if fact_sheet.appearances:
+        lines.append("Apparence connue — si tu décris l'une de ces personnes, reste fidèle à ces mots ; "
+                     "sinon n'en parle pas :")
+        lines += [f"- {name} : {text}" for name, text in fact_sheet.appearances]
     if fact_sheet.role_hints:
         lines.append(
             "Personnes et lieux SANS nom résolu — désigne-les uniquement par leur "

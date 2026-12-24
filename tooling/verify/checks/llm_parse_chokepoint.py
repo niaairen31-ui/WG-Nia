@@ -48,6 +48,8 @@ PERMANENT_ALLOW: dict[str, str] = {
         "Ollama /api/tags transport envelope — transport-only per CLAUDE.md",
     "src/world_engine/ollama_client.py::chat":
         "Ollama /api/chat transport envelope — transport-only per CLAUDE.md",
+    "src/world_engine/ollama_client.py::system_one":
+        "Ollama /v1/systemone transport envelope — transport-only per CLAUDE.md",
     "src/world_engine/ollama_client.py::chat_stream":
         "Ollama streaming NDJSON transport envelope — transport-only per CLAUDE.md",
 }

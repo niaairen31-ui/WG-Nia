@@ -1,0 +1,841 @@
+diff --git a/.claude/rules/desk.md b/.claude/rules/desk.md
+index 1aac16f72cddad1e37c352b3948f57f34c5ccac1..660edcc9e98d1ec36546bbd48eaef44ba7672cfd 100644
+--- a/.claude/rules/desk.md
++++ b/.claude/rules/desk.md
+@@ -5,6 +5,9 @@ paths:
+   - "src/world_engine/journal_db.py"
+   - "src/world_engine/models/journal.py"
+   - "src/world_engine/writes/journal.py"
++  - "src/world_engine/cockpit/desk_apply.py"
++  - "src/world_engine/cockpit/routes/desk*.py"
++  - "frontend/src/atelier/*"
+   - "scripts/desk_prompts.py"
+   - "scripts/bench_desk.py"
+ ---
+@@ -24,3 +27,10 @@ and one value of `PROPOSAL_KINDS` (a journal schema change).
+   leaves it, and « Recopier » never touches it. Its rows are written only
+   by `writes/journal.py`. Prod reads and answers its cards, nothing else.
+   -- enforced by `desk_journal.py`
++- **INV-74** The desk changes the world only on the creator's click, and
++  only in the sandbox: `desk_apply.accept` starts with `require_sandbox()`
++  and is the one caller of `APPLIERS`, whose keys are the closed list;
++  reading a comment writes the journal alone. A model picks by code among
++  options the code drew; under `CONFIDENCE_FLOOR` the creator is asked.
++  A request outside the list becomes a card, never a write.
++  -- enforced by `desk_agent.py`, `desk_apply.py`
+diff --git a/src/world_engine/cockpit/app.py b/src/world_engine/cockpit/app.py
+index eba507218cc8576797cf46da6f8082b21a1fe78e..2c2c9f61d2a0cd6e9a45bd2ec7fda3c4d7252e18 100644
+--- a/src/world_engine/cockpit/app.py
++++ b/src/world_engine/cockpit/app.py
+@@ -67,6 +67,7 @@ from .routes import creator as _routes_creator
+ from .routes import day as _routes_day
+ from .routes import day_runs as _routes_day_runs
+ from .routes import debts as _routes_debts
++from .routes import desk as _routes_desk
+ from .routes import event_types as _routes_event_types
+ from .routes import dashboard as _routes_dashboard
+ from .routes import link_agent as _routes_link_agent
+@@ -148,6 +149,7 @@ app.include_router(_routes_day.router)
+ app.include_router(_routes_active_pc.router)
+ app.include_router(_routes_day_runs.router)
+ app.include_router(_routes_atelier.router)
++app.include_router(_routes_desk.router)
+ app.include_router(_routes_regions.router)
+ app.include_router(_routes_prompts.router)
+ app.include_router(_routes_mutations.router)
+diff --git a/src/world_engine/cockpit/desk_apply.py b/src/world_engine/cockpit/desk_apply.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..be60cc6b74430d1a7d0661857a06888900aac6e8
+--- /dev/null
++++ b/src/world_engine/cockpit/desk_apply.py
+@@ -0,0 +1,218 @@
++"""« Accepter » at the desk: one proposal the creator accepted, written through the creator's own paths, in the sandbox only (TICKET-0133, E1′; INV-74).
++
++`accept` is the one door. It starts with `require_sandbox()`, marks the
++proposal `applying` and commits the journal before any canon write, so a
++server stopped halfway leaves a trace (`writes.journal.sweep_interrupted`)
++rather than a proposal that looks untouched. Each kind goes through the
++route function or the writer the creator's sheets already use; none is
++written here. A passage writes nothing in the world: the thread reads it.
++A refusal puts the proposal back to `proposed` with its reason.
++"""
++
++from __future__ import annotations
++
++import logging
++from types import SimpleNamespace
++from typing import Callable, Optional
++
++from fastapi import HTTPException
++from sqlmodel import Session
++
++from ..desk_agent import NAME_TAKEN, name_taken
++from ..lore_write_apply import apply_proposal
++from ..models import Entity, Fact, ProposedMutation, Relation
++from ..models.journal import DeskProposal
++from ..prose_render import fact_text
++from ..sandbox import require_sandbox
++from ..writes import _find_perceived_relation
++from ..writes.journal import set_proposal_status
++from ..zone_rules import ZoneRefusal, require_visitable
++from . import crud as _crud
++
++_log = logging.getLogger(__name__)
++
++ALREADY_ANSWERED = "Cette proposition a déjà reçu une réponse."
++FACT_MOVED = "Ce fait a changé depuis la proposition. Commente de nouveau."
++GONE = "La fiche visée n'existe plus."
++
++
++class DeskRefused(ValueError):
++    """The proposal cannot be applied; the message is shown."""
++
++
++def _entity(db: Session, world_id: str, entity_id: Optional[str]) -> Entity:
++    entity = db.get(Entity, entity_id or "")
++    if entity is None or entity.world_id != world_id or entity.status != "active":
++        raise DeskRefused(GONE)
++    return entity
++
++
++def _same_fact(db: Session, world_id: str, proposal: DeskProposal) -> Fact:
++    fact = db.get(Fact, proposal.payload["fact_id"])
++    if fact is None or fact.world_id != world_id or fact_text(db, fact) != proposal.before_text:
++        raise DeskRefused(FACT_MOVED)
++    return fact
++
++
++def _passage(db: Session, world_id: str, proposal: DeskProposal) -> Optional[str]:
++    return None
++
++
++def _fact_change(db: Session, world_id: str, proposal: DeskProposal) -> str:
++    """A correction, never a change in the world: the old text was wrong,
++    so nobody keeps it (TICKET-0105, H1)."""
++    fact = _same_fact(db, world_id, proposal)
++    body = _crud.facets.FactContentBody(content=proposal.payload["content"], kind="correction")
++    _crud.update_entity_fact_content(fact.id, body, db)
++    return fact.id
++
++
++def _fact_add(db: Session, world_id: str, proposal: DeskProposal) -> str:
++    payload = proposal.payload
++    if payload["entity_id"] is not None:
++        entity = _entity(db, world_id, payload["entity_id"])
++        body = _crud.facets.EntityFactCreateBody(facet=payload["facet"], content=payload["content"])
++        return _crud.create_entity_fact(entity.id, body, db)["fact_id"]
++    result = apply_proposal(db, world_id, {
++        "statement": payload["content"], "entities": [], "facts": [{
++            "ref": "f1", "action": "create", "facet": payload["facet"], "content": payload["content"],
++            "participants": [], "defaults": [{"scope_type": "world"}], "knowers": []}],
++    }, _no_entity)
++    db.commit()
++    return result.entry_id
++
++
++def _no_entity(_name: str, _entity_type: str) -> Entity:
++    raise DeskRefused("Un fait du monde ne crée pas de fiche.")
++
++
++def _fact_remove(db: Session, world_id: str, proposal: DeskProposal) -> str:
++    fact = _same_fact(db, world_id, proposal)
++    fact_id = fact.id
++    _crud.delete_entity_fact(fact_id, db)
++    return fact_id
++
++
++def _rename(db: Session, world_id: str, proposal: DeskProposal) -> str:
++    entity, name = _entity(db, world_id, proposal.payload["entity_id"]), proposal.payload["name"]
++    if name_taken(db, world_id, name, entity.id):
++        raise DeskRefused(NAME_TAKEN.format(name=name))
++    # `body.entity` is whole-replace: every base field is sent back as stored.
++    base = {"type": entity.type, "name": name, "internal_name": entity.internal_name, "is_public": entity.is_public,
++            "status": entity.status}
++    _crud.update_entity(entity.id, _crud.EntityWriteBody(entity=base, extension={}), db)
++    return entity.id
++
++
++def _relation(db: Session, world_id: str, proposal: DeskProposal) -> str:
++    payload = proposal.payload
++    who = _entity(db, world_id, payload["entity_a_id"])
++    toward = _entity(db, world_id, payload["entity_b_id"])
++    held: Optional[Relation] = _find_perceived_relation(db, who.id, toward.id)
++    body = _crud.RelationWriteBody(other_entity_id=toward.id, type=payload["type"], intensity=payload["intensity"],
++                                   notes=held.notes if held is not None else None)
++    if held is not None:
++        return _crud.update_relation(held.id, body, db)["id"]
++    return _crud.create_relation(who.id, body, db)["id"]
++
++
++def _approved_germ(db: Session, world_id: str, mutation_id: str) -> ProposedMutation:
++    """The day's germ, approved by this very click when it was not yet."""
++    from .routes.mutations import approve_mutation
++
++    mutation = db.get(ProposedMutation, mutation_id)
++    if mutation is None or mutation.world_id != world_id or mutation.status not in ("proposed", "approved"):
++        raise DeskRefused("Cette personne de la journée a déjà été traitée.")
++    if mutation.status == "proposed":
++        approve_mutation(mutation_id, db=db)
++        db.refresh(mutation)
++    return mutation
++
++
++def _place(db: Session, entity_id: Optional[str]) -> Optional[str]:
++    """`entity_id` when a character can stand there, else None."""
++    if not entity_id:
++        return None
++    try:
++        require_visitable(db, entity_id, what="Lieu du personnage")
++    except ZoneRefusal:
++        return None
++    return entity_id
++
++
++def _character_new(db: Session, world_id: str, proposal: DeskProposal) -> str:
++    """The drafted fiche with its goals, knowledge, states and links. The
++    entities the draft would also create are left out (the creator asks)."""
++    from .crud.entity_extras import write_create_extras
++    from .npc_group_commit import _commit_npc_row
++
++    payload, draft = proposal.payload, proposal.payload["draft"]
++    if name_taken(db, world_id, draft["public"]["name"]):
++        raise DeskRefused(NAME_TAKEN.format(name=draft["public"]["name"]))
++    if payload["mutation_id"]:
++        _approved_germ(db, world_id, payload["mutation_id"])
++    row = SimpleNamespace(id=proposal.id, payload={
++        "draft": draft, "location_id": _place(db, payload["location_id"]), "goals": draft["public"].get("goals")})
++    made = _commit_npc_row(row, SimpleNamespace(world_id=world_id), db)
++    world = draft.get("world") or {}
++    write_create_extras(db, db.get(Entity, made["entity_id"]), SimpleNamespace(
++        states=[{"key": s["key"], "value": s["value"]} for s in world.get("states") or []],
++        relations=[{"other_entity_id": link["entity_id"], "type": link["type"], "notes": link.get("note") or None}
++                   for link in world.get("links") or []],
++        germs=[]))
++    db.commit()
++    if payload["mutation_id"]:
++        linked = _crud._link_entity_creation(payload["mutation_id"], made["entity_id"], db)
++        if not linked["ok"]:
++            _log.warning("desk: the germ %s was not linked: %s", payload["mutation_id"], linked["error"])
++    return made["entity_id"]
++
++
++def _character_attach(db: Session, world_id: str, proposal: DeskProposal) -> str:
++    from .routes.creator import GermAttachBody, attach_germ
++
++    entity = _entity(db, world_id, proposal.payload["entity_id"])
++    mutation = _approved_germ(db, world_id, proposal.payload["mutation_id"])
++    attach_germ(mutation.id, GermAttachBody(entity_id=entity.id), db)
++    return entity.id
++
++
++APPLIERS: dict[str, Callable[[Session, str, DeskProposal], Optional[str]]] = {
++    "passage": _passage,
++    "fait_modifier": _fact_change,
++    "fait_ajouter": _fact_add,
++    "fait_retirer": _fact_remove,
++    "renommer": _rename,
++    "relation": _relation,
++    "personnage_creer": _character_new,
++    "personnage_rattacher": _character_attach,
++}
++
++
++def accept(db: Session, jdb: Session, proposal: DeskProposal, world_id: str) -> None:
++    """Apply one proposal and close it; `DeskRefused` leaves it `proposed`
++    with its reason. Commits both files, the journal first and last."""
++    require_sandbox()
++    if proposal.status != "proposed" or proposal.world_ref != world_id:
++        raise DeskRefused(ALREADY_ANSWERED)
++    set_proposal_status(jdb, proposal, "applying")
++    jdb.commit()
++    try:
++        result_ref = APPLIERS[proposal.kind](db, world_id, proposal)
++    except Exception as exc:  # noqa: BLE001 -- every failure is shown on the proposal
++        db.rollback()
++        detail = exc.detail if isinstance(exc, HTTPException) else exc
++        if not isinstance(exc, (HTTPException, ValueError)):
++            _log.exception("desk: applying %s failed", proposal.id)
++        set_proposal_status(jdb, proposal, "proposed", error=str(detail))
++        jdb.commit()
++        raise DeskRefused(str(detail)) from exc
++    set_proposal_status(jdb, proposal, "accepted", result_ref=result_ref)
++    jdb.commit()
++
++
++def refuse(jdb: Session, proposal: DeskProposal) -> None:
++    if proposal.status != "proposed":
++        raise DeskRefused(ALREADY_ANSWERED)
++    set_proposal_status(jdb, proposal, "refused")
++    jdb.commit()
+diff --git a/src/world_engine/cockpit/routes/desk.py b/src/world_engine/cockpit/routes/desk.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a589d3cb10657e3d2347938d63a03749566d2c79
+--- /dev/null
++++ b/src/world_engine/cockpit/routes/desk.py
+@@ -0,0 +1,270 @@
++"""The desk's routes: the thread of one day, its comments, the answers to its questions, its proposals and its unnamed people (TICKET-0133, C1, N1, O1, P1).
++
++Sandbox only: every route refuses first (403), before any read. Reading a
++comment calls the models in the request; the comment is committed before,
++so a page reload loses nothing. The day must be the active world's, and
++awaiting « Satisfaite » for anything that writes.
++"""
++
++from __future__ import annotations
++
++from typing import Optional
++
++from fastapi import APIRouter, Depends, HTTPException
++from pydantic import BaseModel
++from sqlmodel import Session, select
++
++from ...atelier_reads import day_state, passages
++from ...db import get_session
++from ...desk_agent import DeskStop, propose_character, run_comment
++from ...desk_day import DeskDay, desk_day, germ_name, open_germs
++from ...desk_kinds import DESK_KINDS
++from ...desk_reads import comment_dict, corrected_passages, corrected_text, proposal_dict, thread, undecided
++from ...journal_db import get_journal
++from ...models import Batch, PassPlay, ProposedMutation
++from ...models.journal import DeskComment, DeskDecision, DeskOption, DeskProposal
++from ...sandbox import SANDBOX_ONLY_MESSAGE, SandboxOnly, require_sandbox
++from ...writes import journal as _journal
++from ..desk_apply import DeskRefused, accept, refuse
++from .day_runs import _active_world_day
++
++DAY_CLOSED = "Cette journée n'est plus à corriger."
++COMMENT_NOT_FOUND = "Commentaire introuvable."
++PROPOSAL_NOT_FOUND = "Proposition introuvable."
++GERM_NOT_FOUND = "Cette personne de la journée a déjà été traitée."
++
++
++def _sandbox_only() -> None:
++    try:
++        require_sandbox()
++    except SandboxOnly as exc:
++        raise HTTPException(status_code=403, detail=SANDBOX_ONLY_MESSAGE) from exc
++
++
++router = APIRouter(dependencies=[Depends(_sandbox_only)])
++
++
++def _open_day(batch_id: str, db: Session) -> PassPlay:
++    pass_play = _active_world_day(batch_id, db)
++    if day_state(pass_play) != "a_lire":
++        raise HTTPException(status_code=409, detail=DAY_CLOSED)
++    return pass_play
++
++
++def _germ_dict(db: Session, jdb: Session, batch_id: str, mutation: ProposedMutation) -> dict:
++    from .creator import germ_candidates
++
++    made = [p for p in jdb.exec(select(DeskProposal).where(
++        DeskProposal.batch_ref == batch_id, DeskProposal.kind == "personnage_creer",
++        DeskProposal.status == "proposed").order_by(DeskProposal.created_at)).all()
++        if p.payload.get("mutation_id") == mutation.id]
++    payload = mutation.payload if isinstance(mutation.payload, dict) else {}
++    return {
++        "mutation_id": mutation.id, "name": germ_name(mutation), "sentence": payload.get("source_sentence"),
++        "candidates": [{"entity_id": c["entity_id"], "name": c["name"], "reason": c["reason"]}
++                       for c in germ_candidates(db, mutation)],
++        "proposal": proposal_dict(made[-1]) if made else None,
++    }
++
++
++@router.get("/api/desk/sortes")
++def kinds() -> dict:
++    """The closed list, as the page's note shows it (N1)."""
++    return {"kinds": [{"key": k.key, "label": k.label, "example": k.example} for k in DESK_KINDS]}
++
++
++@router.get("/api/desk/jour/{batch_id}")
++def day_desk(batch_id: str, db: Session = Depends(get_session), jdb: Session = Depends(get_journal)) -> dict:
++    pass_play = _active_world_day(batch_id, db)
++    batch, state = db.get(Batch, batch_id), day_state(pass_play)
++    shown = corrected_passages(jdb, batch_id, passages(batch.final_result)) if state in ("a_lire", "publiee") else []
++    editable = state == "a_lire"
++    return {
++        "batch_id": batch_id, "editable": editable, "passages": shown, "corrected_text": corrected_text(shown),
++        "comments": thread(jdb, batch_id), "undecided": undecided(jdb, batch_id),
++        "germs": [_germ_dict(db, jdb, batch_id, m) for m in open_germs(db, pass_play.id)] if editable else [],
++    }
++
++
++class CommentBody(BaseModel):
++    batch_id: str
++    text: str
++    passage_number: Optional[int] = None
++
++
++def _draft(db: Session):
++    """The creator's character generator, goals included (writes nothing)."""
++    from .creator import _generate_draft_with_l1
++
++    return lambda brief: _generate_draft_with_l1("character", brief, db)
++
++
++def _read(db: Session, jdb: Session, comment: DeskComment, day: DeskDay) -> dict:
++    run_comment(db, jdb, comment, day, _draft(db))
++    return comment_dict(jdb, comment)
++
++
++@router.post("/api/desk/commentaires")
++def add_comment(body: CommentBody, db: Session = Depends(get_session), jdb: Session = Depends(get_journal)) -> dict:
++    day = desk_day(db, jdb, _open_day(body.batch_id, db))
++    text = day.passage(body.passage_number)
++    if body.passage_number is not None and text is None:
++        raise HTTPException(status_code=422, detail="Ce passage n'existe pas.")
++    try:
++        comment = _journal.write_comment(
++            jdb, world_ref=day.world_id, world_name=day.world_name, character_ref=day.character_id,
++            character_name=day.character_name, batch_ref=day.batch_id, day_number=day.day_number, body=body.text,
++            passage_number=body.passage_number, passage_text=text)
++    except ValueError as exc:
++        raise HTTPException(status_code=422, detail=str(exc)) from exc
++    jdb.commit()
++    return _read(db, jdb, comment, day)
++
++
++def _comment(comment_id: str, status: str, db: Session, jdb: Session) -> tuple[DeskComment, DeskDay]:
++    comment = jdb.get(DeskComment, comment_id)
++    if comment is None:
++        raise HTTPException(status_code=404, detail=COMMENT_NOT_FOUND)
++    day = desk_day(db, jdb, _open_day(comment.batch_ref, db))
++    if comment.status != status:
++        raise HTTPException(status_code=409, detail="Ce commentaire n'attend pas cela.")
++    return comment, day
++
++
++class AnswerBody(BaseModel):
++    option_id: str
++
++
++@router.post("/api/desk/commentaires/{comment_id}/repondre")
++def answer(comment_id: str, body: AnswerBody, db: Session = Depends(get_session),
++           jdb: Session = Depends(get_journal)) -> dict:
++    """O1: the creator's answer to the step the model doubted."""
++    comment, day = _comment(comment_id, "question", db, jdb)
++    option = jdb.get(DeskOption, body.option_id)
++    decision = jdb.get(DeskDecision, option.decision_id) if option is not None else None
++    if decision is None or decision.comment_id != comment.id or decision.key is not None:
++        raise HTTPException(status_code=422, detail="Cette réponse ne correspond pas à la question.")
++    _journal.answer_decision(jdb, decision, option)
++    _journal.set_comment_status(jdb, comment, "thinking")
++    jdb.commit()
++    return _read(db, jdb, comment, day)
++
++
++@router.post("/api/desk/commentaires/{comment_id}/relancer")
++def retry(comment_id: str, db: Session = Depends(get_session), jdb: Session = Depends(get_journal)) -> dict:
++    """A failed comment is read again from nothing; what it had proposed
++    and she had not answered is closed."""
++    comment, day = _comment(comment_id, "failed", db, jdb)
++    for proposal in jdb.exec(select(DeskProposal).where(
++            DeskProposal.comment_id == comment.id, DeskProposal.status == "proposed")).all():
++        _journal.set_proposal_status(jdb, proposal, "refused", error="Remplacée par la relance.")
++    _journal.forget_decisions(jdb, comment.id)
++    _journal.set_comment_status(jdb, comment, "thinking")
++    jdb.commit()
++    return _read(db, jdb, comment, day)
++
++
++def _proposal(proposal_id: str, db: Session, jdb: Session) -> tuple[DeskProposal, str]:
++    proposal = jdb.get(DeskProposal, proposal_id)
++    if proposal is None:
++        raise HTTPException(status_code=404, detail=PROPOSAL_NOT_FOUND)
++    _open_day(proposal.batch_ref, db)
++    return proposal, proposal.world_ref
++
++
++@router.post("/api/desk/propositions/{proposal_id}/accepter")
++def accept_one(proposal_id: str, db: Session = Depends(get_session), jdb: Session = Depends(get_journal)) -> dict:
++    proposal, world_id = _proposal(proposal_id, db, jdb)
++    try:
++        accept(db, jdb, proposal, world_id)
++    except DeskRefused as exc:
++        raise HTTPException(status_code=409, detail=str(exc)) from exc
++    return proposal_dict(proposal)
++
++
++@router.post("/api/desk/propositions/{proposal_id}/refuser")
++def refuse_one(proposal_id: str, db: Session = Depends(get_session), jdb: Session = Depends(get_journal)) -> dict:
++    proposal, _world = _proposal(proposal_id, db, jdb)
++    try:
++        refuse(jdb, proposal)
++    except DeskRefused as exc:
++        raise HTTPException(status_code=409, detail=str(exc)) from exc
++    return proposal_dict(proposal)
++
++
++@router.post("/api/desk/commentaires/{comment_id}/tout-accepter")
++def accept_all(comment_id: str, db: Session = Depends(get_session), jdb: Session = Depends(get_journal)) -> dict:
++    """Every open proposal of the comment, in order; one refusal does not
++    stop the next, and stays written on its proposal."""
++    comment, _day = _comment(comment_id, "ready", db, jdb)
++    for proposal in jdb.exec(select(DeskProposal).where(
++            DeskProposal.comment_id == comment.id, DeskProposal.status == "proposed")
++            .order_by(DeskProposal.created_at, DeskProposal.id)).all():
++        try:
++            accept(db, jdb, proposal, proposal.world_ref)
++        except DeskRefused:
++            continue
++    return comment_dict(jdb, comment)
++
++
++def _germ(batch_id: str, mutation_id: str, db: Session) -> tuple[PassPlay, ProposedMutation]:
++    pass_play = _open_day(batch_id, db)
++    mutation = next((m for m in open_germs(db, pass_play.id) if m.id == mutation_id), None)
++    if mutation is None:
++        raise HTTPException(status_code=409, detail=GERM_NOT_FOUND)
++    return pass_play, mutation
++
++
++@router.post("/api/desk/jour/{batch_id}/personnes/{mutation_id}/creer")
++def draft_germ(batch_id: str, mutation_id: str, db: Session = Depends(get_session),
++               jdb: Session = Depends(get_journal)) -> dict:
++    """P1: a person the day proposed becomes a drafted fiche to accept."""
++    from .creator import _compose_entity_creation_brief, _generate_draft_with_l1, germ_candidates
++
++    pass_play, mutation = _germ(batch_id, mutation_id, db)
++    payload = mutation.payload if isinstance(mutation.payload, dict) else {}
++    near = tuple(c["entity_id"] for c in germ_candidates(db, mutation))
++    answer_ = _generate_draft_with_l1("character", _compose_entity_creation_brief(payload, db), db, near)
++    try:
++        made = propose_character(jdb, desk_day(db, jdb, pass_play), answer_, mutation_id=mutation.id,
++                                 location_id=payload.get("candidate_location_id"))
++    except DeskStop as exc:
++        raise HTTPException(status_code=502, detail=str(exc)) from exc
++    jdb.commit()
++    return proposal_dict(made)
++
++
++class AttachBody(BaseModel):
++    entity_id: str
++
++
++@router.post("/api/desk/jour/{batch_id}/personnes/{mutation_id}/rattacher")
++def attach_person(batch_id: str, mutation_id: str, body: AttachBody, db: Session = Depends(get_session),
++                  jdb: Session = Depends(get_journal)) -> dict:
++    """The creator names the existing fiche herself: proposed and accepted
++    in one click, so the journal keeps it like any other correction."""
++    pass_play, mutation = _germ(batch_id, mutation_id, db)
++    name = next((c["name"] for c in _germ_dict(db, jdb, batch_id, mutation)["candidates"]
++                 if c["entity_id"] == body.entity_id), None)
++    if name is None:
++        raise HTTPException(status_code=422, detail="Cette fiche n'est pas proposée pour cette personne.")
++    germ, day = germ_name(mutation), desk_day(db, jdb, pass_play)
++    made = _journal.write_proposal(
++        jdb, world_ref=day.world_id, batch_ref=batch_id, kind="personnage_rattacher", title=f"« {germ} » est {name}",
++        payload={"mutation_id": mutation.id, "entity_id": body.entity_id}, before_text=germ, after_text=name)
++    jdb.commit()
++    try:
++        accept(db, jdb, made, day.world_id)
++    except DeskRefused as exc:
++        raise HTTPException(status_code=409, detail=str(exc)) from exc
++    return proposal_dict(made)
++
++
++@router.post("/api/desk/jour/{batch_id}/personnes/{mutation_id}/ecarter")
++def drop_person(batch_id: str, mutation_id: str, db: Session = Depends(get_session)) -> dict:
++    """No fiche for this person: the day's proposal is rejected."""
++    from .mutations import RejectBody, reject_mutation
++
++    _pass_play, mutation = _germ(batch_id, mutation_id, db)
++    reject_mutation(mutation.id, RejectBody(creator_notes="écartée au guichet"), db)
++    return {"ok": True}
+diff --git a/tooling/verify/checks/desk_apply.py b/tooling/verify/checks/desk_apply.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9bf9dc49aba2bae0ff34747fb5b7d4403dc5eb9f
+--- /dev/null
++++ b/tooling/verify/checks/desk_apply.py
+@@ -0,0 +1,290 @@
++"""G1 check for TICKET-0133 (BRIEF-0133-D) -- a proposal reaches the world only by the creator's click, in the sandbox only, through the creator's own paths (INV-74).
++
++Through `TestClient(app)`, on `desk_agent.py`'s fixture and scripted model.
++
++DP1 -- the door. `APPLIERS`' keys equal the closed list; `accept`'s first
++   statement after its docstring is `require_sandbox()`; it is the only
++   function naming `APPLIERS`, and only `routes/desk.py` calls `accept(`
++   (AST). Outside the sandbox every route of `routes/desk.py` answers 403.
++DP2 -- every kind applied, read back from the world: a passage changes the
++   day's corrected text and no table; a fact changed keeps its id, with
++   « correction » in its history; a fact added with its facet's scope, one
++   added to the world with a `world` default; a fact removed; a rename that
++   keeps `internal_name`, `is_public` and the place; a relation created,
++   then changed keeping its notes; a character created with its germ
++   applied; a germ tied to an existing fiche.
++DP3 -- refusals leave the proposal `proposed` with a reason and the world as
++   it was: a fact changed since, a name taken since, a germ already
++   treated. A second answer is a 409.
++DP4 -- « Tout accepter » applies each open proposal of the comment; a refused
++   one does not stop the next. « Relancer » closes what was left open.
++DP5 -- the day. `GET /api/desk/jour` gives the corrected passages with their
++   originals, the open germs, `undecided`; « Pas de fiche » rejects a germ;
++   the corrected text publishes, and the day then refuses a comment (409).
++
++Fresh temp databases; no Ollama.
++"""
++from __future__ import annotations
++
++import ast
++import pathlib
++import sys
++
++sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
++import desk_agent as da  # noqa: E402 -- the fixture and the scripted model
++
++PKG = da.PKG
++APPLY = PKG / "cockpit" / "desk_apply.py"
++ROUTES = PKG / "cockpit" / "routes" / "desk.py"
++FAILURES: list[str] = []
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++class Desk:
++    def __init__(self, client, ids) -> None:
++        self.client, self.ids = client, ids
++
++    def post(self, path: str, body=None):
++        return self.client.post("/api/desk/" + path, json=body or {})
++
++    def comment(self, text: str, answers: list, number=1) -> dict:
++        da.script(*answers)
++        answer = self.post("commentaires", {"batch_id": self.ids["batch"], "text": text, "passage_number": number})
++        if answer.status_code != 200 or da.SCRIPT:
++            fail(f"« {text} » -> {answer.status_code} {answer.text[:200]}, script left {da.SCRIPT}")
++        da.SCRIPT.clear()
++        return answer.json()
++
++    def accept(self, comment: dict, index: int = 0):
++        return self.post(f"propositions/{comment['proposals'][index]['id']}/accepter")
++
++    def apply(self, text: str, answers: list, number=1) -> dict:
++        made = self.comment(text, answers, number)
++        answer = self.accept(made)
++        if answer.status_code != 200 or answer.json()["status"] != "accepted":
++            fail(f"« {text} » was not accepted: {answer.status_code} {answer.text[:200]}")
++        return made
++
++    def day(self) -> dict:
++        return self.client.get(f"/api/desk/jour/{self.ids['batch']}").json()
++
++
++def rule_dp1(client, ids) -> None:
++    import world_engine.db as dbmod
++    from world_engine.cockpit.desk_apply import APPLIERS
++    from world_engine.cockpit.routes.desk import router
++    from world_engine.desk_kinds import DESK_KINDS
++    from world_engine.sandbox import SANDBOX_ONLY_MESSAGE
++
++    if set(APPLIERS) != {k.key for k in DESK_KINDS}:
++        fail(f"DP1: APPLIERS holds {sorted(APPLIERS)}")
++    tree = ast.parse(APPLY.read_text(encoding="utf-8"))
++    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
++    body = functions["accept"].body
++    if ast.unparse(body[1]) != "require_sandbox()":
++        fail(f"DP1: accept starts with {ast.unparse(body[1])!r}")
++    users = [n for n, f in functions.items() if any(isinstance(x, ast.Name) and x.id == "APPLIERS" for x in ast.walk(f))]
++    if users != ["accept"]:
++        fail(f"DP1: {users} read APPLIERS")
++    callers = {p.relative_to(PKG).as_posix() for p in PKG.rglob("*.py")
++               for n in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
++               if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("desk_apply")}
++    if callers != {ROUTES.relative_to(PKG).as_posix()}:
++        fail(f"DP1: desk_apply is imported by {sorted(callers)}")
++    dbmod.IS_SANDBOX = False
++    routes = [r for r in router.routes]
++    for route in routes:
++        path = route.path.format(**dict.fromkeys(("batch_id", "comment_id", "proposal_id", "mutation_id"), "x"))
++        answer = client.request(sorted(route.methods)[0], path, json={})
++        if answer.status_code != 403 or answer.json()["detail"] != SANDBOX_ONLY_MESSAGE:
++            fail(f"DP1: {path} outside the sandbox -> {answer.status_code}")
++    if len(routes) < 11:
++        fail(f"DP1: {len(routes)} route(s) read")
++    dbmod.IS_SANDBOX = True
++
++
++def _rows(engine, model, *where) -> list:
++    from sqlmodel import Session, select
++
++    with Session(engine) as db:
++        return list(db.exec(select(model).where(*where)).all())
++
++
++def _texts(engine, entity_id: str, facet: str) -> list[str]:
++    from sqlmodel import Session
++
++    from world_engine.facet_reads import facts_of
++
++    with Session(engine) as db:
++        return [r.content for r in facts_of(db, entity_id=entity_id, facets=(facet,))]
++
++
++def rule_dp2(engine, desk, ids) -> None:
++    from sqlmodel import Session
++
++    from world_engine.models import Character, Entity, Fact, FactDefault, ProposedMutation, Relation
++
++    before = da._snapshot(engine)
++    desk.apply("mieux", ["passage", {"texte": "Ailin attend, trempée."}])
++    if da._snapshot(engine) != before or desk.day()["corrected_text"] != f"[RÉUSSITE] Ailin attend, trempée.\n\n{da.P2}":
++        fail(f"DP2: a passage gives {desk.day()['corrected_text']!r}")
++
++    desk.apply("rouge", ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "non"])
++    fact = _rows(engine, Fact, Fact.id == ids["cape"])[0]
++    if _texts(engine, ids["ailin"], "tenue") != ["Une cape rouge."] or (fact.change_history or [{}])[-1].get("kind") != "correction":
++        fail(f"DP2: the outfit reads {_texts(engine, ids['ailin'], 'tenue')}, history {fact.change_history}")
++
++    desk.apply("petite", ["fait_ajouter", "Ailin", "Physique.", {"texte": "Petite."}, "non"])
++    added = _rows(engine, Fact, Fact.facet == "physique")
++    if len(added) != 1 or [d.scope_type for d in _rows(engine, FactDefault, FactDefault.fact_id == added[0].id)] != ["rencontre"]:
++        fail("DP2: the added fact or its scope is wrong")
++    desk.apply("cher", ["fait_ajouter", "Le monde", {"texte": "Tout coûte cher."}], None)
++    known = _rows(engine, Fact, Fact.facet == "information")
++    if len(known) != 1 or [d.scope_type for d in _rows(engine, FactDefault, FactDefault.fact_id == known[0].id)] != ["world"]:
++        fail("DP2: the world's fact or its scope is wrong")
++    desk.apply("feu", ["fait_retirer", "Ailin", "feu", "non"])
++    if _rows(engine, Fact, Fact.id == ids["feu"]):
++        fail("DP2: the removed fact is still there")
++
++    with Session(engine) as db:
++        ailin = db.get(Entity, ids["ailin"])
++        ailin.internal_name, ailin.is_public = "A-1", False
++        db.add(ailin)
++        db.commit()
++    desk.apply("Aylin", ["renommer", "Ailin", {"nom": "Aylin"}, "non"])
++    ailin, body = _rows(engine, Entity, Entity.id == ids["ailin"])[0], _rows(engine, Character, Character.id == ids["ailin"])[0]
++    if (ailin.name, ailin.internal_name, ailin.is_public, ailin.status, body.current_location_id) != \
++            ("Aylin", "A-1", False, "active", ids["place"]):
++        fail(f"DP2: the rename left {ailin.name}, {ailin.internal_name}, {ailin.is_public}, {ailin.status}")
++
++    desk.apply("peur", ["relation", "Aylin", "Millys", "fear", "forte", "non"])
++    with Session(engine) as db:
++        row = db.exec(__import__("sqlmodel").select(Relation)).one()
++        row.notes = "note"
++        db.add(row)
++        db.commit()
++    desk.apply("alliée", ["relation", "Aylin", "Millys", "ally", "faible", "non"])
++    got = [(r.entity_a_id, r.type, r.intensity, r.notes) for r in _rows(engine, Relation)]
++    if got != [(ids["ailin"], "ally", 25, "note")]:
++        fail(f"DP2: the relation is {got}")
++
++    desk.apply("une fiche", ["personnage_creer", "un garde"], 2)
++    made = _rows(engine, Entity, Entity.name == "Jorel")
++    germ = _rows(engine, ProposedMutation, ProposedMutation.id == ids["un garde"])[0]
++    if len(made) != 1 or germ.status != "applied" or germ.payload.get("created_entity_id") != made[0].id:
++        fail(f"DP2: the character gives {len(made)} fiche(s), germ {germ.status}")
++    desk.apply("c'est Aylin", ["personnage_rattacher", "un porteur", "Aylin", "non"], 2)
++    germ = _rows(engine, ProposedMutation, ProposedMutation.id == ids["un porteur"])[0]
++    if germ.status != "applied" or germ.target_id != ids["ailin"]:
++        fail(f"DP2: the tied germ is {germ.status}")
++
++
++def rule_dp3(engine, desk, ids) -> None:
++    from sqlmodel import Session
++
++    from world_engine.writes import edit_entity_fact
++
++    late = desk.comment("verte", ["fait_modifier", "Aylin", "cape", {"texte": "Une cape verte."}, "non"])
++    with Session(engine) as db:
++        edit_entity_fact(db, fact_id=ids["cape"], content="Une cape noire.", changed_by="x", kind="correction")
++        db.commit()
++    named = desk.comment("Bram", ["renommer", "Aylin", {"nom": "Bram"}, "non"])
++    with Session(engine) as db:
++        da.entity(db, "character", "Bram", character_type="npc")
++    before = da._snapshot(engine)
++    for label, made in (("a fact changed since", late), ("a name taken since", named)):
++        answer = desk.accept(made)
++        shown = next(c for c in desk.day()["comments"] if c["id"] == made["id"])["proposals"][0]
++        if answer.status_code != 409 or shown["status"] != "proposed" or not shown["error"]:
++            fail(f"DP3: {label} -> {answer.status_code}, {shown['status']}, {shown['error']!r}")
++    if da._snapshot(engine) != before:
++        fail("DP3: a refusal changed the world")
++    if desk.post(f"propositions/{named['proposals'][0]['id']}/refuser").status_code != 200 or desk.accept(named).status_code != 409:
++        fail("DP3: a refused proposal can still be accepted")
++    if desk.post(f"jour/{ids['batch']}/personnes/{ids['un garde']}/ecarter").status_code != 409:
++        fail("DP3: a treated germ can still be dropped")
++
++
++def rule_dp4(engine, desk, ids) -> None:
++    from sqlmodel import Session
++
++    from world_engine.writes import edit_entity_fact
++
++    both = desk.comment("grise", ["fait_modifier", "Aylin", "cape", {"texte": "Une cape grise."}, "oui", {"texte": "En gris."}])
++    with Session(engine) as db:
++        edit_entity_fact(db, fact_id=ids["cape"], content="Une cape d'or.", changed_by="x", kind="correction")
++        db.commit()
++    answer = desk.post(f"commentaires/{both['id']}/tout-accepter").json()
++    if [p["status"] for p in answer["proposals"]] != ["proposed", "accepted"]:
++        fail(f"DP4: « Tout accepter » -> {[p['status'] for p in answer['proposals']]}")
++    half = desk.comment("rose", ["fait_modifier", "Aylin", "cape", {"texte": "Rose."}, "oui", {"texte": ""}])
++    da.script("passage", {"texte": "Autre."})
++    again = desk.post(f"commentaires/{half['id']}/relancer").json()
++    if again["status"] != "ready" or [p["status"] for p in again["proposals"]] != ["refused", "proposed"]:
++        fail(f"DP4: « Relancer » -> {again['status']}, {[p['status'] for p in again['proposals']]}")
++
++
++def rule_dp5(engine, desk, ids) -> None:
++    from sqlmodel import Session
++
++    from world_engine.models import PassPlay, ProposedMutation
++
++    with Session(engine) as db:
++        germ = ProposedMutation(world_id=ids["world"], source_type="pass_play", pass_play_id=ids["day"], status="proposed",
++                                mutation_type="entity_creation", payload={"entity_type": "character", "name": "un mage"},
++                                proposed_by="local_ai")
++        db.add(germ)
++        db.commit()
++        germ_id = germ.id
++    day = desk.day()
++    if [g["name"] for g in day["germs"]] != ["un mage"] or day["undecided"] != 3 or day["passages"][0]["original"] != da.P1 \
++            or day["passages"][1]["original"] is not None:
++        fail(f"DP5: the day shows germs {day['germs']}, undecided {day['undecided']}")
++    if "payload" in str(day):
++        fail("DP5: the page is given a payload")
++    if desk.post(f"jour/{ids['batch']}/personnes/{germ_id}/ecarter").status_code != 200:
++        fail("DP5: « Pas de fiche » was refused")
++    answer = desk.client.post(f"/api/day-runs/{ids['batch']}/publier", json={"text": day["corrected_text"]})
++    with Session(engine) as db:
++        if answer.status_code != 200 or db.get(PassPlay, ids["day"]).published_text != day["corrected_text"]:
++            fail(f"DP5: publishing the corrected text -> {answer.status_code} {answer.text[:200]}")
++    if desk.post("commentaires", {"batch_id": ids["batch"], "text": "x"}).status_code != 409 or desk.day()["editable"]:
++        fail("DP5: a published day still takes a comment")
++
++
++def main() -> None:
++    try:
++        engine = da.fresh_engine()
++        from fastapi.testclient import TestClient
++        from sqlmodel import Session
++
++        import world_engine.cockpit.routes.creator as creator
++        import world_engine.db as dbmod
++        from world_engine.cockpit.app import app
++
++        creator._generate_draft_with_l1 = lambda _type, brief, _db, _ids=(): da.draft_character(brief)
++        with Session(engine) as db:
++            ids = da.fixture(db)
++        client = TestClient(app, base_url="http://127.0.0.1")
++        dbmod.IS_SANDBOX = True
++        desk = Desk(client, ids)
++        for rule, args in ((rule_dp1, (client, ids)), (rule_dp2, (engine, desk, ids)), (rule_dp3, (engine, desk, ids)),
++                           (rule_dp4, (engine, desk, ids)), (rule_dp5, (engine, desk, ids))):
++            try:
++                rule(*args)
++            except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++                fail(f"{rule.__name__} crashed: {exc!r}")
++    except Exception as exc:  # noqa: BLE001
++        fail(f"fixture crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        sys.exit(1)
++    print("PASS: desk_apply -- DP1-DP5: one door, the sandbox only; eight kinds applied and read back; refusals write nothing")
++
++
++if __name__ == "__main__":
++    main()

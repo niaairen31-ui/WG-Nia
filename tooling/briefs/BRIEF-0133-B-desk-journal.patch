@@ -1,0 +1,798 @@
+diff --git a/.claude/rules/desk.md b/.claude/rules/desk.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..1aac16f72cddad1e37c352b3948f57f34c5ccac1
+--- /dev/null
++++ b/.claude/rules/desk.md
+@@ -0,0 +1,26 @@
++---
++paths:
++  - "src/world_engine/desk_*.py"
++  - "src/world_engine/decision_client.py"
++  - "src/world_engine/journal_db.py"
++  - "src/world_engine/models/journal.py"
++  - "src/world_engine/writes/journal.py"
++  - "scripts/desk_prompts.py"
++  - "scripts/bench_desk.py"
++---
++
++# The Atelier's desk
++
++The creator comments a day in the sandbox; an agent reads the comment as a
++chain of closed choices and proposes corrections; she accepts each one. A
++new kind is one `DeskKind`, one step of `desk_agent`, one `APPLIERS` entry
++and one value of `PROPOSAL_KINDS` (a journal schema change).
++
++## Invariants
++
++- **INV-73** The desk journal is a file of its own beside the sandbox
++  (`journal_db.journal_path`), on its own metadata: no table of it is in
++  `SQLModel.metadata`, none is named by the world's schema, no foreign key
++  leaves it, and « Recopier » never touches it. Its rows are written only
++  by `writes/journal.py`. Prod reads and answers its cards, nothing else.
++  -- enforced by `desk_journal.py`
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 5c244dec1c4481694b4b5d26be02af296ab43084..cdc8b5524b8dbddf66b18f4a4bcb64da246afaf5 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -255,6 +255,7 @@ of them.
+ - `player-surface.md` — the player shell, its routes, the perspective.
+ - `character-creation.md` — creation rules, the creation check, drafts.
+ - `day-chain.md` — the active player character, the day chain.
++- `desk.md` — the Atelier's desk and its journal.
+ - `schema-migrations.md` — migrations, the boot guard, rollback.
+ - `local-models.md` — the local models and their thinking modes.
+ - `verify-checks.md` — how a verify check is written.
+diff --git a/desk-journal-schema.md b/desk-journal-schema.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..272031e8e26dba58509fe0c4a0b60a6b50ec4e28
+--- /dev/null
++++ b/desk-journal-schema.md
+@@ -0,0 +1,28 @@
++# DESK JOURNAL — Schema
++
++Current journal schema version: j1
++
++The journal of the Atelier's desk (TICKET-0133, J1): one SQLite file,
++`~/.world_engine/sandbox/journal.db`, beside the sandbox's database and
++apart from it. It is not part of `world-engine-schema.md`: its tables live
++on `JOURNAL_METADATA` (`src/world_engine/models/journal.py`), its version
++in its own `journal_meta` row. `scripts/sandbox_copy.py` never touches it.
++
++An id that names a row of the world's database is a plain `*_ref` TEXT with
++no foreign key: that row may be gone after a copy. The words beside it
++(world, character, passage, texts) keep the line readable without it.
++
++| Table | One row is | Columns |
++|---|---|---|
++| `journal_meta` | the version (one row) | `id` = 1, `version`, `created_at` |
++| `desk_comment` | one comment of the creator | `id`, `world_ref`, `world_name`, `character_ref`, `character_name`, `batch_ref`, `day_number`, `passage_number` (NULL: the whole day), `passage_text`, `body`, `status` (thinking, question, ready, failed), `error`, `created_at` |
++| `desk_decision` | one step decided for a comment; UNIQUE (`comment_id`, `step`) | `id`, `comment_id` -> `desk_comment`, `step`, `question`, `key` (NULL: the creator is asked), `value`, `label`, `confidence`, `decided_by` (modele, nia), `model`, `created_at` |
++| `desk_option` | one answer offered to the creator; UNIQUE (`decision_id`, `rank`) | `id`, `decision_id` -> `desk_decision`, `rank`, `key`, `value`, `label` |
++| `desk_proposal` | one correction proposed | `id`, `comment_id` -> `desk_comment` (NULL: from a person of the day), `world_ref`, `batch_ref`, `kind` (the closed list), `title`, `before_text`, `after_text`, `note`, `passage_number`, `payload` (JSON, what « Accepter » runs, never displayed), `status` (proposed, applying, accepted, refused), `error`, `result_ref`, `created_at`, `decided_at` |
++| `desk_card` | one request outside the list | `id`, `comment_id` -> `desk_comment`, `nature` (nouvelle_sorte, regle_manquante), `world_name`, `character_name`, `day_number`, `passage_text`, `request`, `understood`, `reason`, `imagined_kind`, `status` (ouverte, acceptee, refusee), `ticket_text`, `created_at`, `decided_at` |
++
++`regle_manquante` is written from TICKET-0134 on.
++
++## Changelog
++
++- **j1** (TICKET-0133): the six tables above.
+diff --git a/src/world_engine/cockpit/app.py b/src/world_engine/cockpit/app.py
+index 7f8d6fe05b1656b61c41d0f28d1f74de6cd9649e..eba507218cc8576797cf46da6f8082b21a1fe78e 100644
+--- a/src/world_engine/cockpit/app.py
++++ b/src/world_engine/cockpit/app.py
+@@ -49,10 +49,13 @@ from fastapi.staticfiles import StaticFiles
+ from sqlalchemy import delete, inspect
+ from sqlmodel import Session, SQLModel, select
+ 
++from .. import db as _dbmod
+ from .. import schema_reconcile
+ from ..db import engine
++from ..journal_db import ensure_journal, open_journal
+ from ..models import LinkBatch, LinkBatchRow, NpcBatch, NpcBatchRow, SchemaMeta
+ from ..schema_version import EXPECTED_STATIC_SCHEMA_VERSION
++from ..writes.journal import sweep_interrupted
+ from . import crud as _crud
+ from .day_runner import interrupt_stale_days, start_day_runner
+ from .origin_guard import origin_guard
+@@ -297,6 +300,18 @@ def _check_frontend_build_on_startup() -> None:
+         )
+ 
+ 
++@app.on_event("startup")
++def _sweep_desk_on_startup() -> None:
++    """TICKET-0133 (J1): in the sandbox, the journal exists and what a
++    stopped server left half done is answerable again."""
++    if not _dbmod.IS_SANDBOX:
++        return
++    ensure_journal()
++    with open_journal() as jdb:
++        sweep_interrupted(jdb)
++        jdb.commit()
++
++
+ @app.on_event("startup")
+ def _start_day_runner_on_startup() -> None:
+     """TICKET-0128 (R1, K1): days a stopped server left running become
+diff --git a/src/world_engine/journal_db.py b/src/world_engine/journal_db.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8cfe2364e393166f7f110d24d2323b1d9e96be4e
+--- /dev/null
++++ b/src/world_engine/journal_db.py
+@@ -0,0 +1,90 @@
++"""The desk journal's engine: one SQLite file beside the sandbox, opened by the sandbox and by prod, never the world's database (TICKET-0133, J1, R2).
++
++`~/.world_engine/sandbox/journal.db` for both environments: the sandbox
++creates and fills it, prod reads its « Suivi » cards and answers them. Any
++other database (the test file, an explicit URL) has its journal beside it,
++so a check never reaches Nia's. `sandbox.copy_prod_into_sandbox` writes
++another file: the journal survives « Recopier ».
++
++The `connect` listener of `db.py` is attached to every engine (foreign
++keys, WAL, busy timeout); its `begin` listener is not, so this engine
++attaches its own: without it each statement would commit alone.
++"""
++
++from __future__ import annotations
++
++from contextlib import contextmanager
++from pathlib import Path
++from typing import Iterator
++
++from sqlalchemy import event
++from sqlalchemy.engine import Engine, make_url
++from sqlmodel import Session, create_engine
++
++from . import db as _dbmod
++from .models.journal import JOURNAL_METADATA, JOURNAL_SCHEMA_VERSION, JournalMeta
++
++JOURNAL_FILENAME = "journal.db"
++
++_ENGINES: dict[Path, Engine] = {}
++
++
++class JournalVersionError(RuntimeError):
++    """The journal on disk is not at `JOURNAL_SCHEMA_VERSION`."""
++
++
++def journal_path() -> Path:
++    """The journal of the current database (see the module docstring)."""
++    database = make_url(_dbmod.DATABASE_URL).database
++    if not database or database == ":memory:":
++        raise RuntimeError("the desk journal needs a file database")
++    here = Path(database)
++    parent = _dbmod._SANDBOX_DB_PATH.parent if here == _dbmod._PROD_DB_PATH else here.parent
++    return parent / JOURNAL_FILENAME
++
++
++def journal_exists() -> bool:
++    path = journal_path()
++    return path.is_file() and path.stat().st_size > 0
++
++
++def _begin(conn) -> None:
++    conn.exec_driver_sql("BEGIN")
++
++
++def _engine() -> Engine:
++    path = journal_path()
++    if path not in _ENGINES:
++        engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
++        event.listen(engine, "begin", _begin)
++        _ENGINES[path] = engine
++    return _ENGINES[path]
++
++
++def ensure_journal() -> None:
++    """Create the file and its tables if absent, then check its version."""
++    journal_path().parent.mkdir(parents=True, exist_ok=True)
++    JOURNAL_METADATA.create_all(_engine())
++    with Session(_engine()) as jdb:
++        meta = jdb.get(JournalMeta, 1)
++        if meta is None:
++            meta = JournalMeta(id=1, version=JOURNAL_SCHEMA_VERSION)
++            jdb.add(meta)
++            jdb.commit()
++        if meta.version != JOURNAL_SCHEMA_VERSION:
++            raise JournalVersionError(
++                f"Le journal du guichet est en version {meta.version}, le code attend {JOURNAL_SCHEMA_VERSION}.")
++
++
++@contextmanager
++def open_journal() -> Iterator[Session]:
++    """A session on the journal; the caller commits."""
++    with Session(_engine()) as jdb:
++        yield jdb
++
++
++def get_journal() -> Iterator[Session]:
++    """FastAPI dependency: the journal, created on first use."""
++    ensure_journal()
++    with open_journal() as jdb:
++        yield jdb
+diff --git a/src/world_engine/models/journal.py b/src/world_engine/models/journal.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..842b6a6b93186cd20f1c837d581cfbceddf845fa
+--- /dev/null
++++ b/src/world_engine/models/journal.py
+@@ -0,0 +1,166 @@
++"""The desk journal's tables (TICKET-0133, J1): comments, the decisions they took, the proposals they gave and the « Suivi » cards -- in a file of their own beside the sandbox, never in the world's database.
++
++Their metadata is `JOURNAL_METADATA`, not `SQLModel.metadata`: no boot
++guard, cascade or `create_all` of the world's database sees them, and
++`models/__init__.py` does not re-export them. No foreign key leaves the
++file: a world, a day, an entity is named by a plain `*_ref` id, beside the
++words that keep the row readable once that id is gone. Declared in
++`desk-journal-schema.md`.
++"""
++
++from __future__ import annotations
++
++from datetime import datetime
++from typing import Any, Optional
++
++from sqlalchemy import JSON, CheckConstraint, Column, Index, MetaData, text
++from sqlalchemy.orm import registry
++from sqlmodel import Field, SQLModel
++
++from .canon import _created_ts, _uuid
++
++JOURNAL_SCHEMA_VERSION = "j1"
++JOURNAL_METADATA = MetaData()
++
++COMMENT_STATUSES: tuple[str, ...] = ("thinking", "question", "ready", "failed")
++DECIDED_BY: tuple[str, ...] = ("modele", "nia")
++PROPOSAL_KINDS: tuple[str, ...] = (
++    "passage", "fait_modifier", "fait_ajouter", "fait_retirer", "renommer", "relation",
++    "personnage_creer", "personnage_rattacher",
++)
++PROPOSAL_STATUSES: tuple[str, ...] = ("proposed", "applying", "accepted", "refused")
++CARD_NATURES: tuple[str, ...] = ("nouvelle_sorte", "regle_manquante")
++CARD_STATUSES: tuple[str, ...] = ("ouverte", "acceptee", "refusee")
++
++
++class JournalBase(SQLModel, registry=registry(metadata=JOURNAL_METADATA)):
++    """The journal's own declarative base."""
++
++    metadata = JOURNAL_METADATA
++
++
++class JournalMeta(JournalBase, table=True):
++    """One row: the journal's schema version."""
++
++    __tablename__ = "journal_meta"
++
++    id: int = Field(default=1, primary_key=True)
++    version: str
++    created_at: datetime = _created_ts()
++
++
++class DeskComment(JournalBase, table=True):
++    """One comment of the creator on a passage, or on the whole day."""
++
++    __tablename__ = "desk_comment"
++    __table_args__ = (
++        CheckConstraint("status IN ('thinking','question','ready','failed')", name="ck_desk_comment_status"),
++        Index("idx_desk_comment_batch", "batch_ref", "created_at"),
++    )
++
++    id: str = Field(default_factory=_uuid, primary_key=True)
++    world_ref: str
++    world_name: str
++    character_ref: str
++    character_name: str
++    batch_ref: str
++    day_number: int
++    passage_number: Optional[int] = None   # NULL: the whole day
++    passage_text: Optional[str] = None     # as she read it, corrections included
++    body: str
++    status: str = Field(default="thinking", sa_column_kwargs={"server_default": text("'thinking'")})
++    error: Optional[str] = None
++    created_at: datetime = _created_ts()
++
++
++class DeskDecision(JournalBase, table=True):
++    """One step the desk decided for a comment; `key` NULL while the creator is asked."""
++
++    __tablename__ = "desk_decision"
++    __table_args__ = (
++        CheckConstraint("decided_by IS NULL OR decided_by IN ('modele','nia')", name="ck_desk_decision_by"),
++        Index("idx_desk_decision_step", "comment_id", "step", unique=True),
++    )
++
++    id: str = Field(default_factory=_uuid, primary_key=True)
++    comment_id: str = Field(foreign_key="desk_comment.id", nullable=False)
++    step: str
++    question: str
++    key: Optional[str] = None
++    value: Optional[str] = None
++    label: Optional[str] = None
++    confidence: Optional[float] = None
++    decided_by: Optional[str] = None
++    model: Optional[str] = None
++    created_at: datetime = _created_ts()
++
++
++class DeskOption(JournalBase, table=True):
++    """One answer offered to the creator, the likeliest first."""
++
++    __tablename__ = "desk_option"
++    __table_args__ = (Index("idx_desk_option_rank", "decision_id", "rank", unique=True),)
++
++    id: str = Field(default_factory=_uuid, primary_key=True)
++    decision_id: str = Field(foreign_key="desk_decision.id", nullable=False)
++    rank: int
++    key: str
++    value: str
++    label: str
++
++
++class DeskProposal(JournalBase, table=True):
++    """One correction the desk proposes; applied only on « Accepter »."""
++
++    __tablename__ = "desk_proposal"
++    __table_args__ = (
++        CheckConstraint(
++            "kind IN ('passage','fait_modifier','fait_ajouter','fait_retirer','renommer','relation',"
++            "'personnage_creer','personnage_rattacher')", name="ck_desk_proposal_kind"),
++        CheckConstraint("status IN ('proposed','applying','accepted','refused')", name="ck_desk_proposal_status"),
++        Index("idx_desk_proposal_batch", "batch_ref", "created_at"),
++    )
++
++    id: str = Field(default_factory=_uuid, primary_key=True)
++    comment_id: Optional[str] = Field(default=None, foreign_key="desk_comment.id")  # NULL: from a day's germ
++    world_ref: str
++    batch_ref: str
++    kind: str
++    title: str
++    before_text: Optional[str] = None
++    after_text: Optional[str] = None
++    note: Optional[str] = None
++    passage_number: Optional[int] = None
++    payload: Any = Field(sa_column=Column(JSON, nullable=False))  # what « Accepter » runs; never displayed
++    status: str = Field(default="proposed", sa_column_kwargs={"server_default": text("'proposed'")})
++    error: Optional[str] = None
++    result_ref: Optional[str] = None
++    created_at: datetime = _created_ts()
++    decided_at: Optional[datetime] = None
++
++
++class DeskCard(JournalBase, table=True):
++    """One request outside the closed list, kept for « Suivi »."""
++
++    __tablename__ = "desk_card"
++    __table_args__ = (
++        CheckConstraint("nature IN ('nouvelle_sorte','regle_manquante')", name="ck_desk_card_nature"),
++        CheckConstraint("status IN ('ouverte','acceptee','refusee')", name="ck_desk_card_status"),
++        Index("idx_desk_card_status", "status", "created_at"),
++    )
++
++    id: str = Field(default_factory=_uuid, primary_key=True)
++    comment_id: Optional[str] = Field(default=None, foreign_key="desk_comment.id")
++    nature: str
++    world_name: str
++    character_name: str
++    day_number: int
++    passage_text: Optional[str] = None
++    request: str
++    understood: str
++    reason: str
++    imagined_kind: str
++    status: str = Field(default="ouverte", sa_column_kwargs={"server_default": text("'ouverte'")})
++    ticket_text: Optional[str] = None
++    created_at: datetime = _created_ts()
++    decided_at: Optional[datetime] = None
+diff --git a/src/world_engine/writes/journal.py b/src/world_engine/writes/journal.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..589a65318dbbfc7d87102475522a8316ca62110b
+--- /dev/null
++++ b/src/world_engine/writes/journal.py
+@@ -0,0 +1,153 @@
++"""The writers of the desk journal (TICKET-0133, J1): every row of `models/journal.py` is written here, and nowhere else.
++
++Commit-free: the caller owns the commit. No canon, no world table. The
++closed vocabularies are re-checked here as `ValueError` before the CHECK.
++"""
++
++from __future__ import annotations
++
++from datetime import UTC, datetime
++from typing import Any, Optional
++
++from sqlmodel import Session, select
++
++from ..models.journal import (
++    CARD_NATURES, CARD_STATUSES, COMMENT_STATUSES, DECIDED_BY, PROPOSAL_KINDS, PROPOSAL_STATUSES,
++    DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal,
++)
++
++MAX_COMMENT_CHARS = 2000
++EMPTY_COMMENT = "Le commentaire est vide."
++TOO_LONG = f"Le commentaire dépasse {MAX_COMMENT_CHARS} caractères."
++
++
++def _one_of(value: str, allowed: tuple[str, ...], what: str) -> str:
++    if value not in allowed:
++        raise ValueError(f"desk journal: unknown {what} {value!r}")
++    return value
++
++
++def write_comment(
++    jdb: Session, *, world_ref: str, world_name: str, character_ref: str, character_name: str, batch_ref: str,
++    day_number: int, body: str, passage_number: Optional[int] = None, passage_text: Optional[str] = None,
++) -> DeskComment:
++    cleaned = (body or "").strip()
++    if not cleaned:
++        raise ValueError(EMPTY_COMMENT)
++    if len(cleaned) > MAX_COMMENT_CHARS:
++        raise ValueError(TOO_LONG)
++    row = DeskComment(
++        world_ref=world_ref, world_name=world_name, character_ref=character_ref, character_name=character_name,
++        batch_ref=batch_ref, day_number=day_number, body=cleaned, passage_number=passage_number,
++        passage_text=passage_text,
++    )
++    jdb.add(row)
++    jdb.flush()
++    return row
++
++
++def set_comment_status(jdb: Session, comment: DeskComment, status: str, error: Optional[str] = None) -> None:
++    comment.status = _one_of(status, COMMENT_STATUSES, "comment status")
++    comment.error = error
++    jdb.add(comment)
++
++
++def write_decision(
++    jdb: Session, *, comment_id: str, step: str, question: str, key: Optional[str], value: Optional[str],
++    label: Optional[str], confidence: Optional[float], decided_by: Optional[str], model: Optional[str],
++) -> DeskDecision:
++    if decided_by is not None:
++        _one_of(decided_by, DECIDED_BY, "decider")
++    row = DeskDecision(comment_id=comment_id, step=step, question=question, key=key, value=value, label=label,
++                       confidence=confidence, decided_by=decided_by, model=model)
++    jdb.add(row)
++    jdb.flush()
++    return row
++
++
++def write_options(jdb: Session, decision: DeskDecision, options: list[tuple[str, str, str]]) -> None:
++    """`(key, value, label)` in rank order, for a decision the creator takes."""
++    for rank, (key, value, label) in enumerate(options, start=1):
++        option = DeskOption(decision_id=decision.id, rank=rank, key=key, value=value, label=label)
++        jdb.add(option)
++
++
++def answer_decision(jdb: Session, decision: DeskDecision, option: DeskOption) -> None:
++    if decision.key is not None or option.decision_id != decision.id:
++        raise ValueError("desk journal: this question does not await that answer")
++    decision.key, decision.value, decision.label = option.key, option.value, option.label
++    decision.decided_by = "nia"
++    jdb.add(decision)
++
++
++def forget_decisions(jdb: Session, comment_id: str) -> None:
++    """« Relancer »: the comment is read again from nothing. Its decisions
++    and options go; its proposals and cards stay."""
++    for decision in jdb.exec(select(DeskDecision).where(DeskDecision.comment_id == comment_id)).all():
++        for option in jdb.exec(select(DeskOption).where(DeskOption.decision_id == decision.id)).all():
++            jdb.delete(option)
++        jdb.flush()
++        jdb.delete(decision)
++    jdb.flush()
++
++
++def write_proposal(
++    jdb: Session, *, world_ref: str, batch_ref: str, kind: str, title: str, payload: dict[str, Any],
++    comment_id: Optional[str] = None, before_text: Optional[str] = None, after_text: Optional[str] = None,
++    note: Optional[str] = None, passage_number: Optional[int] = None,
++) -> DeskProposal:
++    row = DeskProposal(
++        world_ref=world_ref, batch_ref=batch_ref, kind=_one_of(kind, PROPOSAL_KINDS, "proposal kind"), title=title,
++        payload=payload, comment_id=comment_id, before_text=before_text, after_text=after_text, note=note,
++        passage_number=passage_number,
++    )
++    jdb.add(row)
++    jdb.flush()
++    return row
++
++
++def set_proposal_status(
++    jdb: Session, proposal: DeskProposal, status: str, *, error: Optional[str] = None, result_ref: Optional[str] = None,
++) -> None:
++    proposal.status = _one_of(status, PROPOSAL_STATUSES, "proposal status")
++    proposal.error = error
++    if status in ("accepted", "refused"):
++        proposal.decided_at = datetime.now(UTC)
++        proposal.result_ref = result_ref
++    jdb.add(proposal)
++
++
++def write_card(
++    jdb: Session, *, comment: DeskComment, nature: str, understood: str, reason: str, imagined_kind: str,
++) -> DeskCard:
++    row = DeskCard(
++        comment_id=comment.id, nature=_one_of(nature, CARD_NATURES, "card nature"), world_name=comment.world_name,
++        character_name=comment.character_name, day_number=comment.day_number, passage_text=comment.passage_text,
++        request=comment.body, understood=understood, reason=reason, imagined_kind=imagined_kind,
++    )
++    jdb.add(row)
++    jdb.flush()
++    return row
++
++
++def decide_card(jdb: Session, card: DeskCard, status: str, ticket_text: Optional[str] = None) -> None:
++    if status == "ouverte" or card.status != "ouverte":
++        raise ValueError("Cette fiche a déjà reçu une réponse.")
++    card.status = _one_of(status, CARD_STATUSES, "card status")
++    card.ticket_text = ticket_text
++    card.decided_at = datetime.now(UTC)
++    jdb.add(card)
++
++
++def sweep_interrupted(jdb: Session) -> int:
++    """At the sandbox's start: what a stopped server left half done becomes
++    answerable again. Returns the number of rows changed."""
++    count = 0
++    for comment in jdb.exec(select(DeskComment).where(DeskComment.status == "thinking")).all():
++        set_comment_status(jdb, comment, "failed", "Interrompu : le serveur s'est arrêté. Relance ce commentaire.")
++        count += 1
++    for proposal in jdb.exec(select(DeskProposal).where(DeskProposal.status == "applying")).all():
++        set_proposal_status(jdb, proposal, "proposed", error=(
++            "Interrompue pendant l'application : vérifie la fiche avant d'accepter de nouveau."))
++        count += 1
++    return count
+diff --git a/tooling/verify/checks/desk_journal.py b/tooling/verify/checks/desk_journal.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b4f6974f100d1d837dd8676be75275c38b4eeff
+--- /dev/null
++++ b/tooling/verify/checks/desk_journal.py
+@@ -0,0 +1,227 @@
++"""G1 check for TICKET-0133 (BRIEF-0133-B) -- the desk journal is a file of its own that survives « Recopier », with its own schema, version and writers (INV-73).
++
++DJ1 -- apart. No `JOURNAL_METADATA` table is in `SQLModel.metadata`, the two
++   sets are non-empty; no foreign key leaves the journal; `models/__init__.py`
++   does not name `journal`.
++DJ2 -- the path, `db.DATABASE_URL` swapped and restored: prod and the sandbox
++   give the same `sandbox/journal.db`; the test file gives `test/journal.db`;
++   an explicit file gives its own directory.
++DJ3 -- the file. `journal_exists` False then True after `ensure_journal`, run
++   twice; a rolled-back write leaves nothing (the engine's own BEGIN); a
++   foreign key to no comment is refused; a version that differs raises
++   `JournalVersionError`.
++DJ4 -- it survives. `copy_prod_into_sandbox` into the journal's directory
++   leaves every row and the file's path untouched.
++DJ5 -- the vocabularies: each CHECK's literals equal its tuple;
++   `PROPOSAL_KINDS` equals `DESK_KINDS`' keys; `desk-journal-schema.md` names
++   `JOURNAL_SCHEMA_VERSION` once as current, and every table and column.
++DJ6 -- one writer (AST). No file of `src/world_engine` but
++   `writes/journal.py` and `journal_db.py` constructs a journal model.
++DJ7 -- `sweep_interrupted`: a `thinking` comment becomes `failed`, an
++   `applying` proposal `proposed`, each with a reason; the rest is untouched.
++
++A fresh temp directory -- never Nia's journal.
++"""
++from __future__ import annotations
++
++import ast
++import os
++import pathlib
++import re
++import sqlite3
++import sys
++import tempfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++PKG = ROOT / "src" / "world_engine"
++DOC = ROOT / "desk-journal-schema.md"
++TMP = pathlib.Path(tempfile.mkdtemp())
++os.environ["WORLD_ENGINE_DATABASE_URL"] = f"sqlite:///{TMP / 'check.db'}"
++os.environ["WORLD_ENGINE_ENV"] = "test"
++sys.path.insert(0, str(ROOT / "src"))
++
++FAILURES: list[str] = []
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++def rule_dj1() -> None:
++    from sqlmodel import SQLModel
++
++    import world_engine.models  # noqa: F401
++    from world_engine.models.journal import JOURNAL_METADATA
++
++    mine, world = set(JOURNAL_METADATA.tables), set(SQLModel.metadata.tables)
++    if not mine or not world or mine & world:
++        fail(f"DJ1: {len(mine)} journal tables, {len(world)} world tables, shared {sorted(mine & world)}")
++    for table in JOURNAL_METADATA.tables.values():
++        for key in table.foreign_keys:
++            if key.target_fullname.split(".")[0] not in mine:
++                fail(f"DJ1: {table.name} points at {key.target_fullname}")
++    if "journal" in (PKG / "models" / "__init__.py").read_text(encoding="utf-8").replace("event journal", ""):
++        tree = ast.parse((PKG / "models" / "__init__.py").read_text(encoding="utf-8"))
++        if any(isinstance(n, ast.ImportFrom) and (n.module or "").endswith("journal") for n in ast.walk(tree)):
++            fail("DJ1: models/__init__.py imports the journal")
++
++
++def rule_dj2() -> None:
++    from world_engine import db, journal_db
++
++    sandbox = db._SANDBOX_DB_PATH.parent / "journal.db"
++    cases = ((f"sqlite:///{db._PROD_DB_PATH}", sandbox), (f"sqlite:///{db._SANDBOX_DB_PATH}", sandbox),
++             (f"sqlite:///{db._TEST_DB_PATH}", db._TEST_DB_PATH.parent / "journal.db"),
++             (f"sqlite:///{TMP / 'x' / 'y.db'}", TMP / "x" / "journal.db"))
++    saved = db.DATABASE_URL
++    try:
++        for url, want in cases:
++            db.DATABASE_URL = url
++            if journal_db.journal_path() != want:
++                fail(f"DJ2: {url} -> {journal_db.journal_path()}, expected {want}")
++    finally:
++        db.DATABASE_URL = saved
++
++
++def _comment(jdb, **over):
++    from world_engine.writes.journal import write_comment
++
++    return write_comment(jdb, **{"world_ref": "w", "world_name": "Aestia", "character_ref": "c",
++                                 "character_name": "Ana", "batch_ref": "b", "day_number": 1, "body": "x", **over})
++
++
++def _proposal(jdb, comment_id):
++    from world_engine.writes.journal import write_proposal
++
++    return write_proposal(jdb, world_ref="w", batch_ref="b", kind="passage", title="t", payload={},
++                          comment_id=comment_id)
++
++
++def rule_dj3() -> None:
++    from sqlalchemy.exc import IntegrityError
++    from sqlmodel import select
++
++    from world_engine import journal_db
++    from world_engine.models.journal import DeskComment, JournalMeta
++
++    if journal_db.journal_exists():
++        fail("DJ3: the journal exists before it is made")
++    journal_db.ensure_journal()
++    journal_db.ensure_journal()
++    if not journal_db.journal_exists():
++        fail("DJ3: ensure_journal made no file")
++    with journal_db.open_journal() as jdb:
++        _comment(jdb, body="gardé")
++        jdb.commit()
++        _comment(jdb, body="perdu")
++        jdb.rollback()
++        bodies = [c.body for c in jdb.exec(select(DeskComment)).all()]
++        if bodies != ["gardé"]:
++            fail(f"DJ3: after a rollback the journal holds {bodies}")
++        try:
++            _proposal(jdb, "nobody")
++            fail("DJ3: a proposal of no comment was written")
++        except IntegrityError:
++            jdb.rollback()
++        meta = jdb.get(JournalMeta, 1)
++        saved, meta.version = meta.version, "j0"
++        jdb.commit()
++        try:
++            journal_db.ensure_journal()
++            fail("DJ3: another version was accepted")
++        except journal_db.JournalVersionError:
++            pass
++        meta.version = saved
++        jdb.commit()
++
++
++def rule_dj4() -> None:
++    from sqlmodel import select
++
++    from world_engine import journal_db
++    from world_engine.models.journal import DeskComment
++    from world_engine.sandbox import copy_prod_into_sandbox
++
++    prod = TMP / "prod.db"
++    with sqlite3.connect(prod) as con:
++        con.execute("CREATE TABLE world (id TEXT)")
++    copy_prod_into_sandbox(prod, TMP / "check.db")
++    with journal_db.open_journal() as jdb:
++        if len(jdb.exec(select(DeskComment)).all()) != 1:
++            fail("DJ4: the copy changed the journal")
++
++
++def rule_dj5() -> None:
++    from sqlalchemy import CheckConstraint
++
++    from world_engine.desk_kinds import DESK_KINDS
++    from world_engine.models import journal as m
++
++    if m.PROPOSAL_KINDS != tuple(k.key for k in DESK_KINDS):
++        fail("DJ5: PROPOSAL_KINDS is not the closed list")
++    want = {"ck_desk_comment_status": m.COMMENT_STATUSES, "ck_desk_decision_by": m.DECIDED_BY,
++            "ck_desk_proposal_kind": m.PROPOSAL_KINDS, "ck_desk_proposal_status": m.PROPOSAL_STATUSES,
++            "ck_desk_card_nature": m.CARD_NATURES, "ck_desk_card_status": m.CARD_STATUSES}
++    got = {c.name: tuple(re.findall(r"'([^']+)'", str(c.sqltext))) for t in m.JOURNAL_METADATA.tables.values()
++           for c in t.constraints if isinstance(c, CheckConstraint)}
++    if got != want:
++        fail(f"DJ5: the CHECKs hold {got}")
++    doc = DOC.read_text(encoding="utf-8") if DOC.is_file() else ""
++    if re.findall(r"^Current journal schema version: (\S+)$", doc, re.M) != [m.JOURNAL_SCHEMA_VERSION]:
++        fail("DJ5: desk-journal-schema.md does not name the version")
++    for table in m.JOURNAL_METADATA.tables.values():
++        line = next((ln for ln in doc.splitlines() if ln.startswith(f"| `{table.name}`")), "")
++        missing = [c.name for c in table.columns if f"`{c.name}`" not in line]
++        if missing:
++            fail(f"DJ5: desk-journal-schema.md lacks {table.name} {missing}")
++
++
++def rule_dj6() -> None:
++    from world_engine.models import journal as m
++
++    names = {n for n in vars(m) if n.startswith(("Desk", "JournalMeta"))}
++    sites = 0
++    for path in sorted(PKG.rglob("*.py")):
++        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
++            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in names:
++                sites += 1
++                if path.relative_to(PKG).as_posix() not in ("writes/journal.py", "journal_db.py"):
++                    fail(f"DJ6: {path.relative_to(ROOT)}:{node.lineno} builds a {node.func.id}")
++    if not sites:
++        fail("DJ6: no construction found")
++
++
++def rule_dj7() -> None:
++    from world_engine import journal_db
++    from world_engine.writes.journal import set_comment_status, set_proposal_status, sweep_interrupted
++
++    with journal_db.open_journal() as jdb:
++        halted, done = _comment(jdb, body="a"), _comment(jdb, body="b")
++        set_comment_status(jdb, done, "ready")
++        half, whole = _proposal(jdb, done.id), _proposal(jdb, done.id)
++        set_proposal_status(jdb, half, "applying")
++        set_proposal_status(jdb, whole, "accepted")
++        jdb.flush()
++        sweep_interrupted(jdb)
++        jdb.commit()
++        if (halted.status, done.status, half.status, whole.status) != ("failed", "ready", "proposed", "accepted"):
++            fail(f"DJ7: {halted.status}, {done.status}, {half.status}, {whole.status}")
++        if not halted.error or not half.error or done.error or whole.error:
++            fail("DJ7: the reasons are wrong")
++
++
++def main() -> None:
++    for rule in (rule_dj1, rule_dj2, rule_dj3, rule_dj4, rule_dj5, rule_dj6, rule_dj7):
++        try:
++            rule()
++        except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++            fail(f"{rule.__name__} crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        sys.exit(1)
++    print("PASS: desk_journal -- DJ1-DJ7: the journal's own file, metadata, version and writers; it survives a copy")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tooling/verify/checks/json_ui_boundary.py b/tooling/verify/checks/json_ui_boundary.py
+index 9db75e5434e40cc9bdcc161f7544d76836d70a8c..1b68edb7753420d25c3c4175224003e953800562 100644
+--- a/tooling/verify/checks/json_ui_boundary.py
++++ b/tooling/verify/checks/json_ui_boundary.py
+@@ -127,6 +127,9 @@ JSON_COLUMN_ALLOWLIST = {
+     # TICKET-0121 (BRIEF-0121-B, L1): a request's former states -- an audit
+     # snapshot, never rendered in any UI surface (the change_history posture).
+     "QuestRequest.change_history",
++    # TICKET-0133 (BRIEF-0133-B): what « Accepter » runs for a desk proposal;
++    # the page shows its title and its before/after texts, never this column.
++    "DeskProposal.payload",
+ }
+ 
+ 
+@@ -192,7 +195,7 @@ def _scan_json_columns_one(rel: str, src: str) -> dict[str, int]:
+     found: dict[str, int] = {}
+ 
+     for lineno, line in enumerate(lines, 1):
+-        class_match = re.match(r"class (\w+)\(SQLModel", line)
++        class_match = re.match(r"class (\w+)\((?:SQLModel|JournalBase)\b", line)
+         if class_match:
+             current_class = class_match.group(1)
+             current_field = None
