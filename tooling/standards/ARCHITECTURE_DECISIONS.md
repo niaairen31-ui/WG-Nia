@@ -21193,6 +21193,17 @@ Deferred to TICKET-0134: « Rejouer la journée », the `regle_manquante`
 cards. To TICKET-0135: carrying the accepted corrections to prod; the
 journal keeps what each one ran.
 
+## TICKET-0136 — The player shell scrolls (BRIEF-0136-a, no schema change)
+
+`shared.css` clips `html, body` (`overflow: hidden`): the cockpit scrolls
+inside its own panels. `/jouer` links the same file and had no scrolling
+element, so everything below the window's height was out of reach, the
+character creation's last fields and its button included. The player
+shell's root component now makes `#app` the scrolling element, in the
+player bundle only; `shared.css` and the cockpit are untouched. Rejected:
+relaxing `html, body` in `shared.css` (the cockpit's panels depend on it).
+Gate: `player_shell.py` PSH7.
+
 ---
 
 *Co-built with Claude, June 2026.*

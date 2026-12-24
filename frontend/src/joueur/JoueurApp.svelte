@@ -26,6 +26,9 @@
 </main>
 
 <style>
+  /* shared.css clips html and body (the cockpit scrolls inside its panels);
+     the player shell has no panel, so its root scrolls. */
+  :global(#app) { flex: 1; min-height: 0; overflow-y: auto; }
   .joueur { max-width: 760px; margin: 0 auto; padding: 16px; }
   .joueur-head { display: flex; justify-content: space-between; align-items: center; gap: 8px;
     border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 12px; }
