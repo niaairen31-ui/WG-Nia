@@ -1,0 +1,632 @@
+diff --git a/scripts/sandbox_copy.py b/scripts/sandbox_copy.py
+index de51f02..4dbbea9 100644
+--- a/scripts/sandbox_copy.py
++++ b/scripts/sandbox_copy.py
+@@ -3,7 +3,8 @@
+ Copies `~/.world_engine/world_engine.db` into
+ `~/.world_engine/sandbox/world_engine_sandbox.db` through SQLite's online
+ backup API (TICKET-0132). Refuses while a cockpit answers on the sandbox
+-port, and asks for « OUI » before replacing anything. Prod is only read.
++port, and asks for « OUI » before replacing anything. Prod is only read. The days'
++snapshots (TICKET-0134) go with the days they belong to.
+ 
+ Usage
+ -----
+@@ -32,6 +33,7 @@ if hasattr(sys.stdout, "reconfigure"):
+     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+ 
+ from world_engine.db import _PROD_DB_PATH, _SANDBOX_DB_PATH  # noqa: E402
++from world_engine.day_snapshot import drop_all  # noqa: E402
+ from world_engine.sandbox import (  # noqa: E402
+     SANDBOX_PORT,
+     SandboxCopyRefused,
+@@ -82,6 +84,7 @@ def main() -> None:
+     except SandboxCopyRefused as exc:
+         print(str(exc))
+         sys.exit(1)
++    drop_all()  # the days they belong to are gone
+     print(f"Bac à sable recopié : {result['worlds']} monde(s).")
+ 
+ 
+diff --git a/src/world_engine/cockpit/day_runner.py b/src/world_engine/cockpit/day_runner.py
+index 4fab933..baa7aed 100644
+--- a/src/world_engine/cockpit/day_runner.py
++++ b/src/world_engine/cockpit/day_runner.py
+@@ -4,8 +4,10 @@ A day module (INV-71): the world and the character come from the day.
+ `cockpit/routes/day.py` is imported only inside `run_day`, never at module
+ level (the routes import this module's `enqueue_day` through
+ `day_declare`). Checks drive `run_day` synchronously and never start the
+-thread. In the sandbox, a resolved day's proposals then apply themselves
+-(`day_sandbox`, INV-72).
++thread. In the sandbox, the database is copied before each stage
++(`day_snapshot`, INV-75) and a resolved day's proposals then apply
++themselves (`day_sandbox`, INV-72). `no_day_running` holds the worker still
++while a snapshot is restored.
+ """
+ 
+ from __future__ import annotations
+@@ -13,7 +15,8 @@ from __future__ import annotations
+ import logging
+ import queue
+ import threading
+-from typing import Optional
++from contextlib import contextmanager
++from typing import Iterator, Optional
+ 
+ from fastapi import HTTPException
+ from sqlmodel import Session, select
+@@ -31,6 +34,22 @@ INTERRUPTED_REASON = "Interrompue : le serveur s'est arrêté pendant la journé
+ _QUEUE: "queue.Queue[str]" = queue.Queue()
+ _STATE: dict = {"running": None, "thread": None}
+ _START_LOCK = threading.Lock()
++_RUN_LOCK = threading.Lock()  # held by the worker while it runs a day
++
++
++class DayRunning(RuntimeError):
++    """The worker is running a day."""
++
++
++@contextmanager
++def no_day_running() -> Iterator[None]:
++    """Hold the worker still; `DayRunning` when it is running a day."""
++    if not _RUN_LOCK.acquire(blocking=False):
++        raise DayRunning("Une journée est en calcul : attends qu'elle finisse.")
++    try:
++        yield
++    finally:
++        _RUN_LOCK.release()
+ 
+ 
+ def failure_of(exc: BaseException) -> tuple[str, str]:
+@@ -88,6 +107,19 @@ def _auto_apply(db: Session, pass_play_id: str) -> None:
+         _log.exception("day_runner: auto-apply of day %s failed", pass_play_id)
+ 
+ 
++def _snapshot(batch_id: str, stage: str) -> None:
++    """The sandbox's copy before a stage; never a day failure: without it
++    the day only cannot be replayed."""
++    if not _dbmod.IS_SANDBOX:
++        return
++    from ..day_snapshot import take
++
++    try:
++        take(batch_id, stage)
++    except Exception:  # noqa: BLE001 -- the day runs all the same
++        _log.exception("day_runner: no %s snapshot of day %s", stage, batch_id)
++
++
+ def run_day(batch_id: str) -> Optional[str]:
+     """Plan then resolve one day; the failure code, or None on success or
+     when there is nothing to run."""
+@@ -104,11 +136,13 @@ def run_day(batch_id: str) -> Optional[str]:
+             try:
+                 if pass_play.status == "submitted":
+                     stage = "plan"
++                    _snapshot(batch_id, stage)
+                     _day.plan_day(batch_id, db)
+                     db.expire_all()
+                     pass_play = db.exec(select(PassPlay).where(PassPlay.batch_id == batch_id)).first()
+                 if pass_play is not None and pass_play.status == "resolving":
+                     stage = "resolve"
++                    _snapshot(batch_id, stage)
+                     _day.resolve_day(batch_id, db)
+                     resolved = True
+             except Exception as exc:  # noqa: BLE001 -- B2: every failure is written
+@@ -160,7 +194,8 @@ def _loop() -> None:
+     while True:
+         batch_id = _QUEUE.get()
+         try:
+-            run_day(batch_id)
++            with _RUN_LOCK:
++                run_day(batch_id)
+         except Exception:  # noqa: BLE001 -- the worker never dies on one day
+             _log.exception("day_runner: unexpected error on day %s", batch_id)
+         finally:
+diff --git a/src/world_engine/day_snapshot.py b/src/world_engine/day_snapshot.py
+new file mode 100644
+index 0000000..7d7f524
+--- /dev/null
++++ b/src/world_engine/day_snapshot.py
+@@ -0,0 +1,147 @@
++"""A copy of the sandbox's whole database before each stage of a day, and the way back to it (TICKET-0134, H1; INV-75).
++
++One file per day and stage, `snapshots/<batch>.<stage>.<UTC time>.db`,
++beside the sandbox's database: `plan` before the day is planned, `resolve`
++before it is resolved. A new one replaces the old one of its stage, so a
++« Relancer » starts from what the creator fixed meanwhile; the time in the
++name says which corrections it already holds. Taking one drops the files of
++the days that are over.
++
++Copies go through SQLite's online backup API in both directions: the live
++file is never renamed over (`sandbox.py` says why). Never touches the desk
++journal, a file of its own (INV-73). A day module: it receives its day.
++"""
++
++from __future__ import annotations
++
++import os
++import sqlite3
++import time
++from dataclasses import dataclass
++from datetime import UTC, datetime
++from pathlib import Path
++from typing import Optional
++
++from sqlalchemy.engine import make_url
++
++from . import db as _dbmod
++from .sandbox import require_sandbox
++
++STAGES: tuple[str, ...] = ("plan", "resolve")
++RESTORE_TIMEOUT_SECONDS = 10.0
++_TIME_FORMAT = "%Y%m%dT%H%M%S%f"
++_BUSY = (5, 6)  # SQLITE_BUSY, SQLITE_LOCKED
++
++
++class RestoreFailed(RuntimeError):
++    """The database stayed busy; nothing was restored."""
++
++
++@dataclass(frozen=True)
++class Snapshot:
++    batch_id: str
++    stage: str
++    taken_at: datetime  # naive UTC, as the journal's times read back
++    path: Path
++
++
++def _live_path() -> Path:
++    return Path(make_url(_dbmod.DATABASE_URL).database)
++
++
++def snapshot_dir() -> Path:
++    return _live_path().parent / "snapshots"
++
++
++def _all() -> list[Snapshot]:
++    found = []
++    for path in snapshot_dir().glob("*.db"):
++        parts = path.name.split(".")
++        if len(parts) != 4 or parts[1] not in STAGES:
++            continue
++        try:
++            taken_at = datetime.strptime(parts[2], _TIME_FORMAT)
++        except ValueError:
++            continue
++        found.append(Snapshot(parts[0], parts[1], taken_at, path))
++    return sorted(found, key=lambda s: s.taken_at)
++
++
++def latest(batch_id: str, stage: str) -> Optional[Snapshot]:
++    """The day's snapshot of that stage, or None."""
++    return next((s for s in reversed(_all()) if (s.batch_id, s.stage) == (batch_id, stage)), None)
++
++
++def _copy(source_path: Path, target_path: Path, *, timeout: Optional[float] = None) -> None:
++    """`Connection.backup` retries a busy target forever: past `timeout`
++    seconds the progress callback raises, and the copy is rolled back."""
++    deadline = None if timeout is None else time.monotonic() + timeout
++
++    def give_up(status: int, _remaining: int, _total: int) -> None:
++        if deadline is not None and status in _BUSY and time.monotonic() > deadline:
++            raise RestoreFailed("La base est restée occupée : rien n'a été restauré. Réessaie.")
++
++    source = sqlite3.connect(str(source_path))
++    target = sqlite3.connect(str(target_path), timeout=1.0)
++    try:
++        source.backup(target, progress=give_up)
++    finally:
++        source.close()
++        target.close()
++
++
++def take(batch_id: str, stage: str) -> Snapshot:
++    """Copy the live database for the day's stage, then drop its older copy
++    of that stage and every file of a day that is over."""
++    require_sandbox()
++    if stage not in STAGES:
++        raise ValueError(f"day_snapshot: unknown stage {stage!r}")
++    snapshot_dir().mkdir(parents=True, exist_ok=True)
++    now = datetime.now(UTC).replace(tzinfo=None)
++    path = snapshot_dir() / f"{batch_id}.{stage}.{now.strftime(_TIME_FORMAT)}.db"
++    partial = path.with_suffix(".tmp")
++    partial.unlink(missing_ok=True)
++    _copy(_live_path(), partial)
++    os.replace(partial, path)
++    made = Snapshot(batch_id, stage, now, path)
++    open_days = {row[0] for row in _rows(
++        path, "SELECT batch_id FROM pass_play WHERE published_at IS NULL AND status != 'abandoned'")}
++    for old in _all():
++        if old.path != path and (old.batch_id not in open_days or (old.batch_id, old.stage) == (batch_id, stage)):
++            old.path.unlink(missing_ok=True)
++    return made
++
++
++def _rows(path: Path, statement: str, *values: str) -> list[tuple]:
++    connection = sqlite3.connect(str(path))
++    try:
++        return connection.execute(statement, values).fetchall()
++    finally:
++        connection.close()
++
++
++def other_days_moved(snapshot: Snapshot) -> bool:
++    """Another day was declared, computed, published or abandoned since."""
++    statement = "SELECT id, status, published_at FROM pass_play WHERE batch_id != ? ORDER BY id"
++    return _rows(snapshot.path, statement, snapshot.batch_id) != _rows(_live_path(), statement, snapshot.batch_id)
++
++
++def schema_moved(snapshot: Snapshot) -> bool:
++    statement = "SELECT static_version FROM schema_meta ORDER BY 1"
++    return _rows(snapshot.path, statement) != _rows(_live_path(), statement)
++
++
++def restore(snapshot: Snapshot) -> None:
++    """Put the live database back as it was. The caller holds the day
++    worker still and has closed its own session."""
++    require_sandbox()
++    _copy(snapshot.path, _live_path(), timeout=RESTORE_TIMEOUT_SECONDS)
++
++
++def drop_all() -> int:
++    """Forget every snapshot (« Recopier depuis la prod »); how many."""
++    require_sandbox()
++    found = _all()
++    for snapshot in found:
++        snapshot.path.unlink(missing_ok=True)
++    return len(found)
+diff --git a/tooling/verify/checks/day_snapshot.py b/tooling/verify/checks/day_snapshot.py
+new file mode 100644
+index 0000000..0426da8
+--- /dev/null
++++ b/tooling/verify/checks/day_snapshot.py
+@@ -0,0 +1,349 @@
++"""G1 check for TICKET-0134 (BRIEF-0134-A) -- the sandbox's database is copied before each stage of a day and can be put back, in the sandbox only (INV-75).
++
++DS1 -- the refusal. Outside the sandbox `take`, `restore` and `drop_all`
++   raise `SandboxOnly` and write nothing; each starts with
++   `require_sandbox()` (AST).
++DS2 -- the copy and the way back, with the engine open: a row added, a row
++   changed and a table created after `take` are undone by `restore`; the
++   file stays in WAL and passes `integrity_check`; a session opened after
++   it reads the old state; a `journal.db` beside it is byte for byte the
++   same.
++DS3 -- a busy database: with a write transaction left open, `restore`
++   raises `RestoreFailed` within its timeout and the live row stays.
++DS4 -- what is kept: a second `take` of a stage replaces the first;
++   `latest` gives the newest; the files of a published, an abandoned and an
++   unknown day go, those of an open day stay; `drop_all` empties.
++DS5 -- `other_days_moved`: False at once and when the day itself moves; True
++   when another is declared, published or changes status. `schema_moved`:
++   True once `schema_meta` differs.
++DS6 -- the worker. In the sandbox `run_day` takes `plan` before the plan
++   stub and `resolve` before the resolve stub, each holding the state
++   before its stage; a `resolving` day takes `resolve` alone; a `take` that
++   raises fails no day; outside the sandbox none is taken.
++   `no_day_running` raises `DayRunning` while the worker's lock is held,
++   and `_loop` runs a day only under it (AST).
++DS7 -- (AST) under `src/`, only `cockpit/desk_replay.py` may import
++   `restore`; `sandbox_copy.py` calls `drop_all(`.
++
++Fresh temp databases; the worker thread is never started; no Ollama.
++"""
++from __future__ import annotations
++
++import ast
++import os
++import pathlib
++import sqlite3
++import sys
++import tempfile
++import time
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++PKG = ROOT / "src" / "world_engine"
++TMP = pathlib.Path(tempfile.mkdtemp())
++os.environ["WORLD_ENGINE_DATABASE_URL"] = f"sqlite:///{TMP / 'check.db'}"
++os.environ["WORLD_ENGINE_ENV"] = "test"
++sys.path.insert(0, str(ROOT / "src"))
++
++FAILURES: list[str] = []
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++def _body(func: ast.FunctionDef) -> list[ast.stmt]:
++    return func.body[1:] if ast.get_docstring(func) else func.body
++
++
++def _day(db, world_id: str, character_id: str, status: str = "submitted") -> tuple[str, str]:
++    """A day through the sanctioned writers: (batch id, pass_play id)."""
++    from world_engine.cockpit.routes.day import _get_or_open_session
++    from world_engine.writes import write_batch, write_pass_play
++
++    session = _get_or_open_session(world_id, db)
++    batch = write_batch(db, session_id=session.id, changed_by="creator")
++    db.add(batch)
++    db.flush()
++    row = write_pass_play(db, batch_id=batch.id, session_id=session.id, character_id=character_id, declared_action="d")
++    row.status = status
++    db.add(row)
++    db.commit()
++    return batch.id, row.id
++
++
++def fixture(db) -> dict:
++    from world_engine.models import Character, Entity, World
++
++    world = World(name="Aestia", is_active=True)
++    db.add(world)
++    db.flush()
++    ids = {"world": world.id}
++    for key in ("ana", "bea"):
++        entity = Entity(world_id=world.id, type="character", name=key)
++        db.add(entity)
++        db.flush()
++        db.add(Character(id=entity.id, world_id=world.id, character_type="player"))
++        ids[key] = entity.id
++    db.commit()
++    return ids
++
++
++def rule_ds1(dbmod, snap) -> None:
++    from world_engine.sandbox import SandboxOnly
++
++    dbmod.IS_SANDBOX = False
++    ghost = snap.Snapshot("b", "plan", None, TMP / "ghost.db")
++    for name, call in (("take", lambda: snap.take("b", "plan")), ("restore", lambda: snap.restore(ghost)),
++                       ("drop_all", snap.drop_all)):
++        try:
++            call()
++            fail(f"DS1: {name} runs outside the sandbox")
++        except SandboxOnly:
++            pass
++    if snap.snapshot_dir().exists():
++        fail("DS1: a refused take made a directory")
++    dbmod.IS_SANDBOX = True
++    tree = ast.parse((PKG / "day_snapshot.py").read_text(encoding="utf-8"))
++    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
++    for name in ("take", "restore", "drop_all"):
++        if ast.unparse(_body(functions[name])[0]) != "require_sandbox()":
++            fail(f"DS1: {name} does not start with require_sandbox()")
++
++
++def rule_ds2(engine, snap, ids) -> None:
++    from sqlalchemy import text
++    from sqlmodel import Session, select
++
++    from world_engine.models import Entity, World
++
++    journal = TMP / "journal.db"
++    journal.write_bytes(b"the desk's own")
++    with Session(engine) as db:
++        batch, _ = _day(db, ids["world"], ids["ana"])
++        ids["open"] = batch
++    made = snap.take(batch, "plan")
++    with Session(engine) as db:
++        db.get(World, ids["world"]).name = "Autre"
++        db.add(Entity(world_id=ids["world"], type="item", name="Née après"))
++        db.exec(text("CREATE TABLE born_after (id TEXT)"))
++        db.commit()
++    snap.restore(made)
++    with Session(engine) as db:
++        names = [e.name for e in db.exec(select(Entity)).all()]
++        tables = db.exec(text("SELECT count(*) FROM sqlite_master WHERE name = 'born_after'")).one()[0]
++        mode, sound = db.exec(text("PRAGMA journal_mode")).one()[0], db.exec(text("PRAGMA integrity_check")).one()[0]
++        if db.get(World, ids["world"]).name != "Aestia" or "Née après" in names or tables or (mode, sound) != ("wal", "ok"):
++            fail(f"DS2: after restore: {names}, {tables} table(s) born after, {mode}, {sound}")
++    if journal.read_bytes() != b"the desk's own":
++        fail("DS2: the journal's file changed")
++
++
++def rule_ds3(engine, snap, ids) -> None:
++    from sqlmodel import Session
++
++    from world_engine.models import World
++
++    made = snap.latest(ids["open"], "plan")
++    saved, snap.RESTORE_TIMEOUT_SECONDS = snap.RESTORE_TIMEOUT_SECONDS, 0.5
++    try:
++        with Session(engine) as db:
++            db.get(World, ids["world"]).name = "En cours"
++            db.flush()
++            start = time.monotonic()
++            try:
++                snap.restore(made)
++                fail("DS3: a busy database was restored")
++            except snap.RestoreFailed:
++                pass
++            if time.monotonic() - start > 4:
++                fail("DS3: a busy database is waited for past the timeout")
++            db.commit()
++        with Session(engine) as db:
++            if db.get(World, ids["world"]).name != "En cours":
++                fail("DS3: the failed restore changed the database")
++            db.get(World, ids["world"]).name = "Aestia"
++            db.commit()
++    finally:
++        snap.RESTORE_TIMEOUT_SECONDS = saved
++
++
++def rule_ds4(engine, snap, ids) -> None:
++    from datetime import UTC, datetime
++
++    from sqlmodel import Session
++
++    from world_engine.models import PassPlay
++
++    first = snap.latest(ids["open"], "plan")
++    second = snap.take(ids["open"], "plan")
++    if first.path.exists() or snap.latest(ids["open"], "plan") != second or second.taken_at <= first.taken_at:
++        fail("DS4: a second take did not replace the first")
++    with Session(engine) as db:
++        published, one = _day(db, ids["world"], ids["bea"], "resolved")
++        given_up, two = _day(db, ids["world"], ids["bea"])
++    for batch in (published, given_up, "unknown"):
++        snap.take(batch, "resolve")
++    with Session(engine) as db:
++        db.get(PassPlay, one).published_at = datetime.now(UTC)
++        db.get(PassPlay, two).status = "abandoned"
++        db.commit()
++    snap.take(ids["open"], "resolve")
++    kept = sorted((s.batch_id, s.stage) for s in snap._all())
++    if kept != [(ids["open"], "plan"), (ids["open"], "resolve")]:
++        fail(f"DS4: kept {kept}")
++    if snap.drop_all() != 2 or snap._all():
++        fail("DS4: drop_all left something")
++
++
++def rule_ds5(engine, snap, ids) -> None:
++    from datetime import UTC, datetime
++
++    from sqlalchemy import text
++    from sqlmodel import Session
++
++    from world_engine.models import PassPlay
++
++    with Session(engine) as db:
++        _, mine = _day(db, ids["world"], ids["ana"])
++        batch = db.get(PassPlay, mine).batch_id
++        _, other = _day(db, ids["world"], ids["bea"], "resolved")
++    made = snap.take(batch, "plan")
++    with Session(engine) as db:
++        db.get(PassPlay, mine).status = "resolved"
++        db.commit()
++    if snap.other_days_moved(made):
++        fail("DS5: the day's own move counts as another's")
++    with Session(engine) as db:
++        db.get(PassPlay, other).published_at = datetime.now(UTC)
++        db.commit()
++    if not snap.other_days_moved(made):
++        fail("DS5: another day's publication is not seen")
++    made = snap.take(batch, "plan")
++    with Session(engine) as db:
++        _day(db, ids["world"], ids["bea"])
++    if not snap.other_days_moved(made):
++        fail("DS5: another day's declaration is not seen")
++    if snap.schema_moved(made):
++        fail("DS5: the schema moved by itself")
++    with Session(engine) as db:
++        columns = [r[1] for r in db.exec(text("PRAGMA table_info(schema_meta)")).all()]
++        from world_engine.models import SchemaMeta
++        db.add(SchemaMeta(static_version="v9.99"))
++        db.commit()
++    if not columns or not snap.schema_moved(made):
++        fail("DS5: a schema change is not seen")
++
++
++def rule_ds6(engine, dbmod, snap, ids) -> None:
++    from sqlmodel import Session, select
++
++    from world_engine.cockpit import day_runner, day_sandbox
++    from world_engine.cockpit.routes import day as day_route
++    from world_engine.models import PassPlay
++
++    seen: list[tuple[str, str]] = []
++
++    def stub(name: str, status: str):
++        def run(batch_id, db, *_a, **_k):
++            made = snap.latest(batch_id, name)
++            held = snap._rows(made.path, "SELECT status FROM pass_play WHERE batch_id = ?", batch_id) if made else []
++            seen.append((name, held[0][0] if held else "aucun"))
++            row = db.exec(select(PassPlay).where(PassPlay.batch_id == batch_id)).one()
++            row.status = status
++            db.add(row)
++            db.commit()
++        return run
++
++    def run(status: str, sandbox: bool) -> tuple[list, str]:
++        seen.clear()
++        with Session(engine) as db:
++            batch, _ = _day(db, ids["world"], ids["ana"], status)
++        dbmod.IS_SANDBOX = sandbox
++        failed = day_runner.run_day(batch)
++        dbmod.IS_SANDBOX = True
++        return list(seen), failed
++
++    saved = day_route.plan_day, day_route.resolve_day, day_sandbox.auto_apply_day, snap.take
++    day_route.plan_day, day_route.resolve_day = stub("plan", "resolving"), stub("resolve", "resolved")
++    day_sandbox.auto_apply_day = lambda *_a: {}
++    try:
++        for status, sandbox, want in (
++            ("submitted", True, [("plan", "submitted"), ("resolve", "resolving")]),
++            ("resolving", True, [("resolve", "resolving")]),
++            ("submitted", False, [("plan", "aucun"), ("resolve", "aucun")]),
++        ):
++            got = run(status, sandbox)
++            if got != (want, None):
++                fail(f"DS6: a {status} day, sandbox {sandbox} -> {got}")
++
++        def broken(*_a):
++            raise OSError("disque plein")
++
++        snap.take = broken
++        if run("submitted", True)[1] is not None or len(seen) != 2:
++            fail("DS6: a failed snapshot fails the day")
++    finally:
++        day_route.plan_day, day_route.resolve_day, day_sandbox.auto_apply_day, snap.take = saved
++
++    with day_runner.no_day_running():
++        try:
++            with day_runner.no_day_running():
++                fail("DS6: the worker's lock is taken twice")
++        except day_runner.DayRunning:
++            pass
++    with day_runner.no_day_running():
++        pass
++    tree = ast.parse((PKG / "cockpit" / "day_runner.py").read_text(encoding="utf-8"))
++    loop = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_loop")
++    held = [w for w in ast.walk(loop) if isinstance(w, ast.With) and ast.unparse(w.items[0]) == "_RUN_LOCK"
++            and "run_day(batch_id)" in ast.unparse(w)]
++    if len(held) != 1 or ast.unparse(loop).count("run_day(") != 1:
++        fail("DS6: _loop runs a day outside the lock")
++
++
++def rule_ds7() -> None:
++    files, users = 0, set()
++    for path in sorted(PKG.rglob("*.py")):
++        files += 1
++        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
++            if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("day_snapshot") \
++                    and any(a.name in ("restore", "*") for a in node.names):
++                users.add(path.relative_to(PKG).as_posix())
++            if isinstance(node, ast.Attribute) and node.attr == "restore" and "snap" in ast.unparse(node.value):
++                users.add(path.relative_to(PKG).as_posix())
++    if not files or users - {"cockpit/desk_replay.py"}:
++        fail(f"DS7: restore is reached from {sorted(users)}")
++    if "    drop_all()" not in (ROOT / "scripts" / "sandbox_copy.py").read_text(encoding="utf-8"):
++        fail("DS7: « Recopier » keeps the old snapshots")
++
++
++def main() -> None:
++    try:
++        from sqlmodel import Session, SQLModel
++
++        import world_engine.models  # noqa: F401 -- registers every table
++        from world_engine import day_snapshot as snap
++        from world_engine import db as dbmod
++        from world_engine.db import engine
++
++        SQLModel.metadata.create_all(engine)
++        with Session(engine) as db:
++            ids = fixture(db)
++        for rule, args in ((rule_ds1, (dbmod, snap)), (rule_ds2, (engine, snap, ids)), (rule_ds3, (engine, snap, ids)),
++                           (rule_ds4, (engine, snap, ids)), (rule_ds5, (engine, snap, ids)),
++                           (rule_ds6, (engine, dbmod, snap, ids)), (rule_ds7, ())):
++            try:
++                rule(*args)
++            except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++                fail(f"{rule.__name__} crashed: {exc!r}")
++    except Exception as exc:  # noqa: BLE001
++        fail(f"setup crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        sys.exit(1)
++    print("PASS: day_snapshot -- DS1-DS7: a copy before each stage, put back whole, in the sandbox only")
++
++
++if __name__ == "__main__":
++    main()

@@ -70,6 +70,7 @@ from .condition_forms import Verdict as RequirementVerdict
 from .condition_text import known_to, leaf_text
 from .conditions import VerdictNode, known_event_facts, leaves
 from .day_concordance import ConcordanceResult
+from .day_directives import DayDirectives
 from .day_plan import (
     DAY_BUDGET_SLOTS,
     BudgetResult,
@@ -107,6 +108,9 @@ class StepOutcome:
     band: str
     requirement_verdicts: tuple[RequirementVerdict, ...]
     canon_ids: tuple[str, ...]
+    # TICKET-0134 (B1): why the creator declared this step impossible; set
+    # only on a step her replay blocks.
+    blocked_note: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -220,15 +224,15 @@ def _load_evaluated_steps(
 
 def _roll_included_steps(
     ordered_steps: list[AgendaStep], included: tuple[EvaluatedStep, ...], character: Character, db: Session,
-    inquiry_ids: frozenset[str] = frozenset(),
+    inquiry_ids: frozenset[str] = frozenset(), directives: Optional[DayDirectives] = None,
 ) -> list[_RolledStep]:
     """Impure: reads the player's tier and calls `resolve_physical` (the
     ONLY randint call in the day chain, R1) for every domain-bearing
     included step. `included` is always a prefix of `ordered_steps`
     (`budget_cut` only ever appends then breaks), so positional zip is
-    safe."""
+    safe. `directives` give a replayed step the roll it already had."""
     rolled: list[_RolledStep] = []
-    for agenda_step, evaluated in zip(ordered_steps, included):
+    for position, (agenda_step, evaluated) in enumerate(zip(ordered_steps, included)):
         canon_ids = tuple(sorted({
             r.target_entity_id for r in leaves(evaluated.step.prerequisite) if r.target_entity_id
         }))
@@ -240,7 +244,8 @@ def _roll_included_steps(
             band = "success"
         else:
             player_tier = _step_player_tier(character, evaluated.step.domain, db)
-            verdict = resolve_physical(evaluated.step.domain, player_tier, npc_tier=0)
+            kept = directives.dice_for(position, evaluated.step.objective) if directives else None
+            verdict = resolve_physical(evaluated.step.domain, player_tier, npc_tier=0, dice=kept)
             band = verdict.band
         rolled.append(_RolledStep(
             agenda_step=agenda_step, evaluated=evaluated, verdict=verdict, band=band, canon_ids=canon_ids,
@@ -406,8 +411,33 @@ def _append_blocked_step(
     ))
 
 
+def _append_forced_block(
+    ordered_steps: list[AgendaStep], evaluated_steps: list[EvaluatedStep], outcomes: list[StepOutcome],
+    blocked: tuple[int, str],
+) -> None:
+    """Pure (TICKET-0134, B1): the step the creator declared impossible is
+    blocked with her reason, in place, when the day still reaches it -- no
+    earlier step failed nor turned into a search. It was never rolled."""
+    position, note = blocked
+    if len(outcomes) != position or (outcomes and outcomes[-1].band in ("failure", INQUIRY_BAND)):
+        return
+    evaluated = evaluated_steps[position]
+    outcomes.append(StepOutcome(
+        agenda_step_id=ordered_steps[position].id,
+        step_order=ordered_steps[position].step_order,
+        objective=evaluated.step.objective,
+        domain=evaluated.step.domain,
+        verdict=None,
+        band=BLOCKED_BAND,
+        requirement_verdicts=(),
+        canon_ids=tuple(sorted({r.target_entity_id for r in leaves(evaluated.step.prerequisite) if r.target_entity_id})),
+        blocked_note=note,
+    ))
+
+
 def resolve_steps(
     agenda: Agenda, character: Character, db: Session, *, veto_retained: Optional[int] = None,
+    directives: Optional[DayDirectives] = None,
 ) -> list[StepOutcome]:
     """Resolve the budgeted portion of `agenda`'s plan (Scope IN item 1).
     `agenda` is the character's currently active `Agenda` — the "plan" of
@@ -430,17 +460,27 @@ def resolve_steps(
     veto only ever narrows the PREFIX of it that actually gets rolled,
     identically to how it narrowed the plan at `/plan` time). `None` (no
     feasibility entry recorded — a plan predating this brief) leaves
-    `budget_cut`'s output untouched, byte for byte."""
+    `budget_cut`'s output untouched, byte for byte. `directives` is what a
+    replayed day obeys (TICKET-0134): the dice it keeps, the step the
+    creator declared impossible."""
     ordered_steps, evaluated_steps = _load_evaluated_steps(agenda, character, db)
     budget_result = budget_cut(evaluated_steps, DAY_BUDGET_SLOTS)
     included = budget_result.included
     if veto_retained is not None:
         included = included[: max(0, veto_retained)]
+    blocked = directives.blocked if directives is not None else None
+    if blocked is not None and blocked[0] >= len(included):
+        blocked = None  # the day no longer reaches that step
+    if blocked is not None:
+        included = included[: blocked[0]]
     rolled = _roll_included_steps(
-        ordered_steps, included, character, db, inquiry_step_ids(db, agenda.id),
+        ordered_steps, included, character, db, inquiry_step_ids(db, agenda.id), directives,
     )
     outcomes = _truncate_on_failure(rolled)
-    _append_blocked_step(ordered_steps, evaluated_steps, budget_result, rolled, outcomes)
+    if blocked is not None:
+        _append_forced_block(ordered_steps, evaluated_steps, outcomes, blocked)
+    else:
+        _append_blocked_step(ordered_steps, evaluated_steps, budget_result, rolled, outcomes)
     return outcomes
 
 
@@ -504,7 +544,7 @@ def freeze_facts(
             dice=o.verdict.dice if o.verdict is not None else None,
             modifier=o.verdict.modifier if o.verdict is not None else None,
             total=o.verdict.total if o.verdict is not None else None,
-            blocked_detail=(
+            blocked_detail=o.blocked_note or (
                 " ; ".join(player_detail_fr(v, character.id, db) for v in o.requirement_verdicts if not v.met)
                 if o.band == BLOCKED_BAND else None
             ),

@@ -2762,6 +2762,17 @@ DESK_PROMPT_HEADS = (
         variables=["kinds", "comment", "passage"],
         destination="local",
     ),
+    # TICKET-0134 (B1): why an action was impossible, and the missing rule.
+    dict(
+        id="pt-desk-rule",
+        name="Guichet — l'action impossible",
+        usage="desk_rule",
+        world_id=None,
+        system_prompt=desk_prompts.DESK_RULE_SYSTEM_PROMPT,
+        user_template=desk_prompts.DESK_RULE_USER_TEMPLATE,
+        variables=["comment", "action", "passage"],
+        destination="local",
+    ),
 )
 
 

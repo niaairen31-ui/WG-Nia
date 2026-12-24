@@ -3,7 +3,8 @@
 Copies `~/.world_engine/world_engine.db` into
 `~/.world_engine/sandbox/world_engine_sandbox.db` through SQLite's online
 backup API (TICKET-0132). Refuses while a cockpit answers on the sandbox
-port, and asks for « OUI » before replacing anything. Prod is only read.
+port, and asks for « OUI » before replacing anything. Prod is only read. The days'
+snapshots (TICKET-0134) go with the days they belong to.
 
 Usage
 -----
@@ -32,6 +33,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from world_engine.db import _PROD_DB_PATH, _SANDBOX_DB_PATH  # noqa: E402
+from world_engine.day_snapshot import drop_all  # noqa: E402
 from world_engine.sandbox import (  # noqa: E402
     SANDBOX_PORT,
     SandboxCopyRefused,
@@ -82,6 +84,7 @@ def main() -> None:
     except SandboxCopyRefused as exc:
         print(str(exc))
         sys.exit(1)
+    drop_all()  # the days they belong to are gone
     print(f"Bac à sable recopié : {result['worlds']} monde(s).")
 
 

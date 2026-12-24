@@ -1,4 +1,4 @@
-"""The desk's words: the passage, the fact, the name and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
+"""The desk's words: the passage, the fact, the name, the missing rule and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
 
 Each function is one `prompt_call.call_json` on its own usage, its answer
 checked by code; a wrong shape raises `LlmParseError`. Nothing is written.
@@ -69,6 +69,17 @@ def write_name(db: Session, world_id: str, *, entity: str, comment: str) -> str:
     if len(name) > MAX_NAME_CHARS or normalize_surface(name) not in normalize_surface(comment):
         raise LlmParseError("desk_name: le nom rendu n'est pas dans le commentaire")
     return name
+
+
+def write_rule(db: Session, world_id: str, *, comment: str, action: str, passage: str) -> dict[str, str]:
+    """Why an action is impossible (`raison`, a clause the narrator reads)
+    and the rule that would have said so (`compris`, `regle`)."""
+    parsed = prompt_call.call_json(db, "desk_rule", {
+        "comment": comment, "action": action, "passage": _MARKER.sub("", passage),
+    }, None, chat, world_id=world_id)
+    out = {key: _text(parsed, key, "desk_rule") for key in ("raison", "compris", "regle")}
+    out["raison"] = " ".join(out["raison"].replace("[", "").replace("]", "").split()).rstrip(" .")
+    return out
 
 
 def write_card_text(db: Session, world_id: str, *, comment: str, passage: str) -> dict[str, str]:

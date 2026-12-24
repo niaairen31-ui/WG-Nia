@@ -45,7 +45,9 @@
     <button class="btn-ghost" disabled={deskState.busy} onclick={() => acceptAll(comment.id)}>Tout accepter</button>
   {/if}
   {#if comment.sent_to_suivi}
-    <p class="desk-suivi">Envoyé dans Suivi : l'agent ne sait pas encore faire cela.</p>
+    <p class="desk-suivi">
+      Envoyé dans Suivi : {comment.card_nature === 'regle_manquante' ? 'la règle qui manque.' : "l'agent ne sait pas encore faire cela."}
+    </p>
   {/if}
 
   {#if comment.understood.length > 0}

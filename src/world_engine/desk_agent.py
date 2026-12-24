@@ -7,6 +7,8 @@ one more decision, and the run starts again from the first step, reading
 the kept ones instead of asking them twice. The chain:
 
     sorte -> hors_liste: a « Suivi » card, and nothing else
+          -> action_impossible: the commented passage, or which one; its step
+             is proposed blocked, for « Rejouer », and a card asks the rule
           -> passage: the commented passage, or which one
           -> fait_*: fiche, then fait (and facette when there is none to pick)
           -> renommer: fiche
@@ -45,6 +47,8 @@ FEELING_TYPES = ("character", "faction")
 NO_FICHE = ("Je ne sais pas de quelle fiche tu parles. Écris son nom exact dans un nouveau commentaire.")
 NO_FACT = "Aucun fait de « {name} » ne correspond : il n'y a rien à retirer."
 NO_PERSON = "Je ne sais pas de quelle personne de la journée tu parles."
+NO_STEP = "Cette journée n'a pas d'étape à bloquer. Commente le passage qui raconte l'action, ou repars de la déclaration."
+ALREADY_BLOCKED = "Cette action est déjà bloquée dans la journée. Pour changer le texte, demande de réécrire le passage."
 NAME_TAKEN = "Une fiche active s'appelle déjà « {name} »."
 
 DraftCharacter = Callable[[str], dict]
@@ -144,15 +148,37 @@ class _Run:
 
     # --- the kinds ------------------------------------------------------------
 
+    def _passage_number(self) -> int:
+        """The commented passage, or the one the whole-day comment is about."""
+        if self.comment.passage_number is not None:
+            return self.comment.passage_number
+        coded = dq.passage_question(list(self.day.passages))
+        picked = self.step("passage", coded.question, coded.values)
+        if picked.key == dq.NONE_KEY:
+            raise DeskStop("Je ne sais pas de quel passage tu parles. Commente le passage lui-même.")
+        return int(picked.value)
+
     def passage_kind(self) -> None:
-        number = self.comment.passage_number
-        if number is None:
-            coded = dq.passage_question(list(self.day.passages))
-            picked = self.step("passage", coded.question, coded.values)
-            if picked.key == dq.NONE_KEY:
-                raise DeskStop("Je ne sais pas quel passage réécrire. Commente le passage lui-même.")
-            number = int(picked.value)
-        self.rewrite(number, "")
+        self.rewrite(self._passage_number(), "")
+
+    def impossible(self) -> str:
+        """B1 (TICKET-0134): the step is proposed blocked, with her reason;
+        « Rejouer » makes it so. The missing rule goes to « Suivi »."""
+        number = self._passage_number()
+        position = self.day.step_of(number)
+        if position is None:
+            raise DeskStop(NO_STEP)
+        if self.day.is_blocked(position):
+            raise DeskStop(ALREADY_BLOCKED)
+        action, passage = self.day.steps[position], self.day.passage(number)
+        rule = desk_writer.write_rule(self.db, self.day.world_id, comment=self.comment.body, action=action, passage=passage)
+        self.propose("action_impossible", f"Étape {position + 1} : impossible",
+                     {"position": position, "reason": rule["raison"]}, before_text=action,
+                     after_text=f"Impossible : {rule['raison']}.", passage_number=number,
+                     note="Prend effet quand tu rejoues la journée.")
+        _journal.write_card(self.jdb, comment=self.comment, nature="regle_manquante", understood=rule["compris"],
+                            reason=rule["raison"], imagined_kind=rule["regle"])
+        return ""
 
     def rewrite(self, number: int, correction: str) -> None:
         before = self.day.passage(number)
@@ -296,7 +322,7 @@ class _Run:
         correction = {
             "fait_modifier": self.fact_change, "fait_ajouter": self.fact_add, "fait_retirer": self.fact_remove,
             "renommer": self.rename, "relation": self.relation, "personnage_creer": self.character_new,
-            "personnage_rattacher": self.character_attach,
+            "personnage_rattacher": self.character_attach, "action_impossible": self.impossible,
         }[kind]()
         if not correction or self.comment.passage_number is None:
             return

@@ -15,6 +15,12 @@ DU3 -- the thread: `DeskComment.svelte` shows `proposals`, the question's
    sa fiche », « Rattacher », « Pas de fiche »; no component reads `payload`.
 DU4 -- the note (N1): `Desk.svelte` lists `deskState.kinds`, and no label of
    `DESK_KINDS` is written in the Atelier's sources.
+DU6 -- (TICKET-0134) the replay: `Atelier.svelte` mounts `<Replay {replay} />`
+   once, on the current day, and `<Versions {replay} />` twice, and offers
+   « Retirer cet effet » and « Remettre »; `Replay.svelte` says what is kept,
+   lost and overwritten before its two buttons, one per mode, each disabled
+   on its own refusal; `Versions.svelte` shows the carried corrections and
+   the old versions, read-only; a built asset carries « Rejouer, mêmes dés ».
 DU5 -- a built asset carries « Tes commentaires » and « Personnes sans fiche ».
 
 A missing file or an empty scan is a FAILURE.
@@ -63,7 +69,8 @@ def main() -> None:
 
     store = _read(ATELIER / "desk.svelte.js")
     paths = re.findall(r'@router\.(?:get|post)\("/api/desk/([^"]+)"\)', _read(ROUTES))
-    if len(paths) < 11:
+    paths += re.findall(r'@router\.(?:get|post)\("/api/desk/([^"]+)"\)', _read(ROUTES.with_name("desk_replay.py")))
+    if len(paths) < 15:
         fail(f"DU2: {len(paths)} route(s) read")
     for path in paths:
         word = [p for p in path.split("/") if not p.startswith("{")][-1]
@@ -82,6 +89,13 @@ def main() -> None:
     _holds("DU3", "DeskProposal.svelte", "acceptProposal(proposal.id)", "refuseProposal(proposal.id)", "proposal.before",
            "proposal.after", "proposal.error")
     _holds("DU3", "DeskPeople.svelte", "Créer sa fiche", "Rattacher", "Pas de fiche")
+    if page.count("<Replay {replay} />") != 1 or page.count("<Versions {replay} />") != 2:
+        fail("DU6: Atelier.svelte does not mount the replay once and the versions twice")
+    _holds("DU6", "Atelier.svelte", "Retirer cet effet", "Remettre", "withdrawEffect(effect.id)", "putBackEffect(effect.id)")
+    _holds("DU6", "Replay.svelte", "replay.kept.corrections", "replay.kept.removals", "replay.lost.passages",
+           "replay.lost.undecided", "sera perdu", "disabled={deskState.busy || replay.refusals.garder}", "replayDay('garder')",
+           "disabled={deskState.busy || replay.refusals.refaire}", "replayDay('refaire')")
+    _holds("DU6", "Versions.svelte", "replay.carried", "replay.versions", "editable={false}")
     _holds("DU4", "Desk.svelte", "{#each deskState.kinds as kind", "kind.example", "Tes commentaires")
     sources = sorted(p for p in ATELIER.glob("*") if p.suffix in (".svelte", ".js"))
     if len(sources) < 7:
@@ -94,6 +108,8 @@ def main() -> None:
             if f">{kind.label}<" in text or f"'{kind.label}'" in text:
                 fail(f"DU4: {path.name} writes the kind « {kind.label} » by hand")
     built = [a.read_text(encoding="utf-8", errors="replace") for a in sorted(ASSETS.glob("*.js"))]
+    if not any("Rejouer, mêmes dés" in t for t in built):
+        fail("DU6: no built asset carries the replay (rebuild)")
     if not any("Tes commentaires" in t and "Personnes sans fiche" in t for t in built):
         fail("DU5: no built asset carries the desk (rebuild)")
 
@@ -101,7 +117,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_ui -- DU1-DU5: the desk under the day, its thread, its people and its list, built")
+    print("PASS: desk_ui -- DU1-DU6: the desk under the day, its thread, its people, its list and its replay, built")
 
 
 if __name__ == "__main__":

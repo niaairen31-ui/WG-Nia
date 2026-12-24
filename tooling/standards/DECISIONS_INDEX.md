@@ -396,3 +396,4 @@ Source: tooling/standards/ARCHITECTURE_DECISIONS.md (byte-intact archive)
 | 21093 | TICKET-0132 -- the sandbox and the Atelier (BRIEF-0132-a, BRIEF-0132-b, BRIEF-0132-c, BRIEF-0132-d, no schema change) | BRIEF-0132-a, BRIEF-0132-b, BRIEF-0132-c, BRIEF-0132-d |  |
 | 21143 | TICKET-0133 -- the Atelier's desk (BRIEF-0133-a, BRIEF-0133-b, BRIEF-0133-c, BRIEF-0133-d, BRIEF-0133-e, BRIEF-0133-f, BRIEF-0133-g, no schema change) | BRIEF-0133-a, BRIEF-0133-b, BRIEF-0133-c, BRIEF-0133-d, BRIEF-0133-e, BRIEF-0133-f, BRIEF-0133-g |  |
 | 21196 | TICKET-0136 — The player shell scrolls (BRIEF-0136-a, no schema change) | BRIEF-0136-a |  |
+| 21207 | TICKET-0134 -- replaying a day (BRIEF-0134-a, BRIEF-0134-b, BRIEF-0134-c, BRIEF-0134-d, BRIEF-0134-e, BRIEF-0134-f, no schema change) | BRIEF-0134-a, BRIEF-0134-b, BRIEF-0134-c, BRIEF-0134-d, BRIEF-0134-e, BRIEF-0134-f |  |

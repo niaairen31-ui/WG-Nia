@@ -5,7 +5,7 @@ of its label; `?` before it means « hésite ». A script not used to its last
 answer, or one that runs out, fails.
 
 DA1 -- the chain, kind by kind, on one day of world « Aestia »: each of the
-   eight kinds gives exactly its proposals (kind, before, after), with the
+   nine kinds gives exactly its proposals (kind, before, after), with the
    passage's rewrite after « oui » and none after « non »; a `bloc` facet
    already written turns an addition into a change; a person of the day is
    taken as the new character's germ.
@@ -14,9 +14,13 @@ DA2 -- the doubt (O1). A hesitant `sorte` stops the run: status `question`,
    creator's answer is kept, not asked again, and the run goes to its end. A
    hesitant `recit` never asks: it proposes.
 DA3 -- outside the list: one `nouvelle_sorte` card with the model's three
-   texts, no proposal.
+   texts, no proposal. An impossible action (TICKET-0134) gives one
+   `regle_manquante` card beside its proposal, whose payload names the step
+   its passage tells -- a passage without a marker belongs to the step
+   opened before it -- and the reason, cleaned of its last period.
 DA4 -- failures end on the comment: no fiche, a name absent from the
-   comment, a name already taken, an unreadable answer, Ollama down -- status
+   comment, a name already taken, an unreadable answer, Ollama down, an
+   action already blocked, a narrative without steps -- status
    `failed` with a reason; the proposal made before a failed rewrite stays.
 DA5 -- the passage: one block, the band marker put back by code, a name the
    narrative did not hold is noted.
@@ -43,6 +47,7 @@ FAILURES: list[str] = []
 SCRIPT: list = []
 P1 = "[RÉUSSITE] Ailin attend, sa cape bleue sur l'épaule."
 P2 = "[ÉCHEC] Un garde ricane."
+RULE = {"raison": "il n'a pas le rang.", "compris": "A", "regle": "Vérifier le rang"}
 
 
 def fail(msg: str) -> None:
@@ -137,7 +142,9 @@ def fixture(db) -> dict:
     db.flush()
     day = write_pass_play(db, batch_id=batch.id, session_id=session.id, character_id=ids["pc"], declared_action="d")
     write_pass_play_resolution(
-        db, pass_play=day, fact_sheet={"npcs": [{"id": ids["ailin"], "name": "Ailin"}], "locations": []},
+        db, pass_play=day, fact_sheet={
+            "npcs": [{"id": ids["ailin"], "name": "Ailin"}], "locations": [],
+            "steps": [{"objective": "Voir Ailin", "band": "success"}, {"objective": "Passer le garde", "band": "failure"}]},
         prose="x", judge_verdict={})
     day.status = "resolved"
     db.add(day)
@@ -227,6 +234,8 @@ def rule_da1(db, jdb, ids) -> None:
          [("personnage_creer", None, "Un garde.\nGrand.\nBut : Voir la mer")]),
         ("le garde c'est Ailin", 2, ["personnage_rattacher", "un garde", "Ailin", "non"],
          [("personnage_rattacher", "un garde", "Ailin")]),
+        ("personne ne passe ce garde", 2, ["action_impossible", dict(RULE)],
+         [("action_impossible", "Passer le garde", "Impossible : il n'a pas le rang.")]),
     )
     from world_engine.desk_kinds import DESK_KINDS
 
@@ -262,7 +271,7 @@ def rule_da2(db, jdb, ids) -> None:
         fail(f"DA2: a doubt gives {row.status}, {len(asked)} decision(s)")
         return
     options = jdb.exec(select(DeskOption).where(DeskOption.decision_id == asked[0].id).order_by(DeskOption.rank)).all()
-    if len(options) != 9 or [o.key for o in options[:2]] != ["relation", "passage"]:
+    if len(options) != 10 or [o.key for o in options[:2]] != ["relation", "passage"]:
         fail(f"DA2: the options are {[o.key for o in options]}")
     answer_decision(jdb, asked[0], next(o for o in options if o.key == "renommer"))
     jdb.commit()
@@ -286,6 +295,25 @@ def rule_da3(db, jdb, ids) -> None:
     if got != [("nouvelle_sorte", row.body, "A", "B", "C", "ouverte")] or proposals(jdb, row) or row.status != "ready":
         fail(f"DA3: outside the list -> {row.status}, {got}")
 
+    script("action_impossible", "garde", dict(RULE))
+    row = comment(db, jdb, ids, "le garde ne devrait pas la voir", None)
+    cards = jdb.exec(select(DeskCard).where(DeskCard.comment_id == row.id)).all()
+    got = [(c.nature, c.understood, c.reason, c.imagined_kind) for c in cards]
+    made = proposals(jdb, row)
+    if got != [("regle_manquante", "A", "il n'a pas le rang", "Vérifier le rang")] or \
+            [p.payload for p in made] != [{"position": 1, "reason": "il n'a pas le rang"}]:
+        fail(f"DA3: an impossible action -> {row.status} ({row.error}), {got}, {[p.payload for p in made]}")
+
+    from dataclasses import replace
+
+    from world_engine.desk_day import desk_day
+    from world_engine.models import PassPlay
+
+    day = replace(desk_day(db, jdb, db.get(PassPlay, ids["day"])),
+                  passages=("Au matin.", "[RÉUSSITE] Un.", "suite", "[BLOQUÉ] Deux."), steps=("a", "b"))
+    if [day.step_of(n) for n in (1, 2, 3, 4)] != [None, 0, 0, 1] or [day.is_blocked(p) for p in (0, 1)] != [False, True]:
+        fail(f"DA3: passages lead to steps {[day.step_of(n) for n in (1, 2, 3, 4)]}")
+
 
 def rule_da4(db, jdb, ids) -> None:
     from world_engine.ollama_client import OllamaError
@@ -302,6 +330,20 @@ def rule_da4(db, jdb, ids) -> None:
         row = comment(db, jdb, ids, text)
         if row.status != "failed" or not (row.error or "").strip() or len(proposals(jdb, row)) != kept:
             fail(f"DA4: « {text} » -> {row.status}, {row.error!r}, {len(proposals(jdb, row))} proposal(s)")
+
+    from world_engine import desk_agent as agent
+    from world_engine.models import Batch
+
+    saved = db.get(Batch, ids["batch"]).final_result
+    for text, want in (("[BLOQUÉ] Ailin attend.", agent.ALREADY_BLOCKED), ("La journée n'a pas pu commencer.", agent.NO_STEP)):
+        db.get(Batch, ids["batch"]).final_result = text
+        db.commit()
+        script("action_impossible")
+        row = comment(db, jdb, ids, "impossible")
+        if (row.status, row.error) != ("failed", want):
+            fail(f"DA4: impossible on « {text} » -> {row.status}, {row.error!r}")
+    db.get(Batch, ids["batch"]).final_result = saved
+    db.commit()
 
 
 def rule_da5(db, jdb, ids) -> None:
@@ -348,7 +390,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_agent -- DA1-DA6: eight kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
+    print("PASS: desk_agent -- DA1-DA6: nine kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
 
 
 if __name__ == "__main__":

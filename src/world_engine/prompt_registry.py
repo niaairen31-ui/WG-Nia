@@ -425,6 +425,14 @@ PROMPT_REGISTRY: dict[str, PromptSpec] = {
         premise="none",
         premise_reason="Copies a name out of the comment.",
     ),
+    "desk_rule": PromptSpec(
+        surface="authoring",
+        world_scoped=False,
+        dry_run_capable=False,
+        call_sites=("src/world_engine/desk_writer.py:write_rule",),
+        default_model=_author_model,
+        premise="player",
+    ),
     "desk_card": PromptSpec(
         surface="authoring",
         world_scoped=False,

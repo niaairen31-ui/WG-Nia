@@ -177,6 +177,11 @@ def _character_attach(db: Session, world_id: str, proposal: DeskProposal) -> str
     return entity.id
 
 
+def _impossible(db: Session, world_id: str, proposal: DeskProposal) -> Optional[str]:
+    """Nothing in the world: the replay blocks the step (TICKET-0134, B1)."""
+    return None
+
+
 APPLIERS: dict[str, Callable[[Session, str, DeskProposal], Optional[str]]] = {
     "passage": _passage,
     "fait_modifier": _fact_change,
@@ -186,6 +191,7 @@ APPLIERS: dict[str, Callable[[Session, str, DeskProposal], Optional[str]]] = {
     "relation": _relation,
     "personnage_creer": _character_new,
     "personnage_rattacher": _character_attach,
+    "action_impossible": _impossible,
 }
 
 

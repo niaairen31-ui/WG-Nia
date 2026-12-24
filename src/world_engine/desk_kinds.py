@@ -61,15 +61,19 @@ DESK_KINDS: tuple[DeskKind, ...] = (
         "personnage_rattacher", "Rattacher à une fiche existante",
         "Dire qu'une personne sans nom de la journée est en fait quelqu'un qui a déjà une fiche.",
         "Le garde du portail, c'est Bram.", needs_germ=True),
+    DeskKind(
+        "action_impossible", "Déclarer une action impossible",
+        "Dire qu'une action de la journée n'aurait jamais dû pouvoir se faire : le personnage n'en a pas la "
+        "force, le rang, le droit ou le moyen, ou le monde ne le permet pas.",
+        "Il n'aurait jamais dû pouvoir soulever ce rocher."),
 )
 
 KIND_BY_KEY: dict[str, DeskKind] = {kind.key: kind for kind in DESK_KINDS}
 
 OUT_OF_LIST_LABEL = "Autre chose : envoyer dans « Suivi »"
 OUT_OF_LIST_DESCRIPTION = (
-    "Aucune de ces corrections ne convient : une règle du jeu ou du monde, une action qui aurait dû être "
-    "impossible, un objet, de l'argent, une quête, une compétence, un rang, un nouveau lieu ou une nouvelle "
-    "faction, supprimer quelqu'un, annuler une conséquence."
+    "Aucune de ces corrections ne convient : une règle générale du jeu ou du monde, un objet, de l'argent, "
+    "une quête, une compétence, un rang, un nouveau lieu ou une nouvelle faction, supprimer quelqu'un."
 )
 
 RELATION_LABELS_FR: dict[str, str] = {

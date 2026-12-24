@@ -9,11 +9,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Optional
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from ..models.journal import (
-    CARD_NATURES, CARD_STATUSES, COMMENT_STATUSES, DECIDED_BY, PROPOSAL_KINDS, PROPOSAL_STATUSES,
-    DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal,
+    CARD_NATURES, CARD_STATUSES, COMMENT_STATUSES, DECIDED_BY, PROPOSAL_KINDS, PROPOSAL_STATUSES, RUN_MODES,
+    DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal, DeskRemoval, DeskRun,
 )
 
 MAX_COMMENT_CHARS = 2000
@@ -27,6 +28,11 @@ def _one_of(value: str, allowed: tuple[str, ...], what: str) -> str:
     return value
 
 
+def current_generation(jdb: Session, batch_ref: str) -> int:
+    """The day's current version: 1 until it is replayed."""
+    return jdb.exec(select(func.max(DeskRun.generation)).where(DeskRun.batch_ref == batch_ref)).one() or 1
+
+
 def write_comment(
     jdb: Session, *, world_ref: str, world_name: str, character_ref: str, character_name: str, batch_ref: str,
     day_number: int, body: str, passage_number: Optional[int] = None, passage_text: Optional[str] = None,
@@ -38,8 +44,8 @@ def write_comment(
         raise ValueError(TOO_LONG)
     row = DeskComment(
         world_ref=world_ref, world_name=world_name, character_ref=character_ref, character_name=character_name,
-        batch_ref=batch_ref, day_number=day_number, body=cleaned, passage_number=passage_number,
-        passage_text=passage_text,
+        batch_ref=batch_ref, generation=current_generation(jdb, batch_ref), day_number=day_number, body=cleaned,
+        passage_number=passage_number, passage_text=passage_text,
     )
     jdb.add(row)
     jdb.flush()
@@ -94,11 +100,11 @@ def forget_decisions(jdb: Session, comment_id: str) -> None:
 def write_proposal(
     jdb: Session, *, world_ref: str, batch_ref: str, kind: str, title: str, payload: dict[str, Any],
     comment_id: Optional[str] = None, before_text: Optional[str] = None, after_text: Optional[str] = None,
-    note: Optional[str] = None, passage_number: Optional[int] = None,
+    note: Optional[str] = None, passage_number: Optional[int] = None, replay_of: Optional[str] = None,
 ) -> DeskProposal:
     row = DeskProposal(
-        world_ref=world_ref, batch_ref=batch_ref, kind=_one_of(kind, PROPOSAL_KINDS, "proposal kind"), title=title,
-        payload=payload, comment_id=comment_id, before_text=before_text, after_text=after_text, note=note,
+        world_ref=world_ref, batch_ref=batch_ref, generation=current_generation(jdb, batch_ref), replay_of=replay_of,
+        kind=_one_of(kind, PROPOSAL_KINDS, "proposal kind"), title=title, payload=payload, comment_id=comment_id, before_text=before_text, after_text=after_text, note=note,
         passage_number=passage_number,
     )
     jdb.add(row)
@@ -137,6 +143,42 @@ def decide_card(jdb: Session, card: DeskCard, status: str, ticket_text: Optional
     card.ticket_text = ticket_text
     card.decided_at = datetime.now(UTC)
     jdb.add(card)
+
+
+def write_run(
+    jdb: Session, *, world_ref: str, batch_ref: str, mode: str, directives: dict[str, Any], narrative: str,
+) -> DeskRun:
+    """A replay opens the day's next version; `narrative` is the text of the
+    version it replaces, which is written too when it had no row yet."""
+    generation = current_generation(jdb, batch_ref)
+    replaced = jdb.exec(select(DeskRun).where(
+        DeskRun.batch_ref == batch_ref, DeskRun.generation == generation)).first()
+    if replaced is None:
+        replaced = DeskRun(world_ref=world_ref, batch_ref=batch_ref, generation=generation, mode="initiale", directives={})
+    replaced.narrative = narrative
+    jdb.add(replaced)
+    row = DeskRun(world_ref=world_ref, batch_ref=batch_ref, generation=generation + 1,
+                  mode=_one_of(mode, RUN_MODES, "run mode"), directives=directives)
+    jdb.add(row)
+    jdb.flush()
+    return row
+
+
+def write_removal(
+    jdb: Session, *, batch_ref: str, mutation_ref: str, mutation_type: str, label: str, detail: Optional[str],
+    payload: Any, replay_of: Optional[str] = None,
+) -> DeskRemoval:
+    row = DeskRemoval(
+        batch_ref=batch_ref, generation=current_generation(jdb, batch_ref), replay_of=replay_of,
+        mutation_ref=mutation_ref, mutation_type=mutation_type, label=label, detail=detail, payload=payload)
+    jdb.add(row)
+    jdb.flush()
+    return row
+
+
+def forget_removal(jdb: Session, removal: DeskRemoval) -> None:
+    """She keeps the effect after all, before any replay."""
+    jdb.delete(removal)
 
 
 def sweep_interrupted(jdb: Session) -> int:

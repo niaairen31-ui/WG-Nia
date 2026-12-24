@@ -25,7 +25,7 @@ MAX_LABEL_CHARS = 220
 # O1: the same step, asked to the creator. `recit` is never asked.
 ASKED_FR: dict[str, str] = {
     "sorte": "Quelle correction demandes-tu ?",
-    "passage": "Quel passage veux-tu réécrire ?",
+    "passage": "De quel passage parles-tu ?",
     "personne": "De quelle personne de la journée parles-tu ?",
     "fiche": "De quelle fiche parles-tu ?",
     "facette": "Quelle sorte d'information est-ce ?",
@@ -110,7 +110,7 @@ def entity_question(candidates: Iterable[Candidate], *, asking: str = "De qui ou
 
 
 def passage_question(passages: list[str]) -> Coded:
-    return coded("p", "Quel passage du récit faut-il réécrire ?",
+    return coded("p", "De quel passage du récit parle le commentaire ?",
                  (Candidate(str(n), text) for n, text in enumerate(passages, start=1)), "Aucun de ces passages.")
 
 

@@ -1,0 +1,687 @@
+diff --git a/desk-journal-schema.md b/desk-journal-schema.md
+index 272031e..d02cb69 100644
+--- a/desk-journal-schema.md
++++ b/desk-journal-schema.md
+@@ -1,6 +1,6 @@
+ # DESK JOURNAL — Schema
+ 
+-Current journal schema version: j1
++Current journal schema version: j2
+ 
+ The journal of the Atelier's desk (TICKET-0133, J1): one SQLite file,
+ `~/.world_engine/sandbox/journal.db`, beside the sandbox's database and
+@@ -15,14 +15,20 @@ no foreign key: that row may be gone after a copy. The words beside it
+ | Table | One row is | Columns |
+ |---|---|---|
+ | `journal_meta` | the version (one row) | `id` = 1, `version`, `created_at` |
+-| `desk_comment` | one comment of the creator | `id`, `world_ref`, `world_name`, `character_ref`, `character_name`, `batch_ref`, `day_number`, `passage_number` (NULL: the whole day), `passage_text`, `body`, `status` (thinking, question, ready, failed), `error`, `created_at` |
++| `desk_comment` | one comment of the creator | `id`, `world_ref`, `world_name`, `character_ref`, `character_name`, `batch_ref`, `generation` (the version commented, 1 first), `day_number`, `passage_number` (NULL: the whole day), `passage_text`, `body`, `status` (thinking, question, ready, failed), `error`, `created_at` |
+ | `desk_decision` | one step decided for a comment; UNIQUE (`comment_id`, `step`) | `id`, `comment_id` -> `desk_comment`, `step`, `question`, `key` (NULL: the creator is asked), `value`, `label`, `confidence`, `decided_by` (modele, nia), `model`, `created_at` |
+ | `desk_option` | one answer offered to the creator; UNIQUE (`decision_id`, `rank`) | `id`, `decision_id` -> `desk_decision`, `rank`, `key`, `value`, `label` |
+-| `desk_proposal` | one correction proposed | `id`, `comment_id` -> `desk_comment` (NULL: from a person of the day), `world_ref`, `batch_ref`, `kind` (the closed list), `title`, `before_text`, `after_text`, `note`, `passage_number`, `payload` (JSON, what « Accepter » runs, never displayed), `status` (proposed, applying, accepted, refused), `error`, `result_ref`, `created_at`, `decided_at` |
++| `desk_proposal` | one correction proposed | `id`, `comment_id` -> `desk_comment` (NULL: from a person of the day, or carried by a replay), `world_ref`, `batch_ref`, `generation`, `replay_of` -> `desk_proposal` (the one a replay carried over), `kind` (the closed list), `title`, `before_text`, `after_text`, `note`, `passage_number`, `payload` (JSON, what « Accepter » runs, never displayed), `status` (proposed, applying, accepted, refused), `error`, `result_ref`, `created_at`, `decided_at` |
+ | `desk_card` | one request outside the list | `id`, `comment_id` -> `desk_comment`, `nature` (nouvelle_sorte, regle_manquante), `world_name`, `character_name`, `day_number`, `passage_text`, `request`, `understood`, `reason`, `imagined_kind`, `status` (ouverte, acceptee, refusee), `ticket_text`, `created_at`, `decided_at` |
++| `desk_run` | one version of a day; UNIQUE (`batch_ref`, `generation`); none until the first replay | `id`, `world_ref`, `batch_ref`, `generation`, `mode` (initiale, garder, refaire), `narrative` (NULL while current), `directives` (JSON, what the resolution obeys, never displayed), `created_at` |
++| `desk_removal` | one effect of the day she withdrew | `id`, `batch_ref`, `generation`, `replay_of` -> `desk_removal`, `mutation_ref`, `mutation_type`, `label`, `detail`, `payload` (JSON, what recognises the effect again, never displayed), `created_at` |
+ 
+-`regle_manquante` is written from TICKET-0134 on.
++A day's version is the highest `generation` of its `desk_run`, 1 without
++one. What a version shows is what carries its number.
+ 
+ ## Changelog
+ 
++- **j2** (TICKET-0134): `desk_run`, `desk_removal`; `generation` on
++  `desk_comment` and `desk_proposal`, `replay_of` on `desk_proposal`; the
++  kind `action_impossible`. `scripts/migrate_journal_j2.py`.
+ - **j1** (TICKET-0133): the six tables above.
+diff --git a/scripts/migrate_journal_j2.py b/scripts/migrate_journal_j2.py
+new file mode 100644
+index 0000000..20741a7
+--- /dev/null
++++ b/scripts/migrate_journal_j2.py
+@@ -0,0 +1,108 @@
++"""Migrate the desk journal from j1 to j2 (TICKET-0134, BRIEF-0134-B).
++
++The journal is one file, `~/.world_engine/sandbox/journal.db`, whichever of
++prod or sandbox is named; stop both cockpits first. Adds `generation` to
++`desk_comment`; rebuilds `desk_proposal` with `generation`, `replay_of` and
++the kind `action_impossible` (SQLite cannot change a CHECK in place); makes
++`desk_run` and `desk_removal`. A copy, `journal.j1.db`, is kept beside it.
++One transaction: a failure leaves the file at j1. A second run says so and
++does nothing; no journal yet is nothing to do.
++
++Usage
++-----
++    $env:WORLD_ENGINE_ENV = "sandbox"
++    python scripts/migrate_journal_j2.py
++"""
++
++from __future__ import annotations
++
++import os
++import sqlite3
++import sys
++from pathlib import Path
++
++SRC = Path(__file__).resolve().parent.parent / "src"
++sys.path.insert(0, str(SRC))
++
++if hasattr(sys.stdout, "reconfigure"):
++    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
++
++if os.environ.get("WORLD_ENGINE_ENV") not in ("prod", "sandbox", "test"):
++    print("migrate_journal_j2.py : WORLD_ENGINE_ENV doit valoir 'prod', 'sandbox' ou 'test'.")
++    sys.exit(1)
++
++from sqlalchemy.dialects import sqlite as _sqlite  # noqa: E402
++from sqlalchemy.schema import CreateIndex, CreateTable  # noqa: E402
++
++from world_engine.journal_db import journal_exists, journal_path  # noqa: E402
++from world_engine.models.journal import JOURNAL_METADATA  # noqa: E402
++
++FROM, TO = "j1", "j2"
++
++
++def _ddl(element) -> str:
++    return str(element.compile(dialect=_sqlite.dialect()))
++
++
++def _create(connection: sqlite3.Connection, name: str) -> None:
++    table = JOURNAL_METADATA.tables[name]
++    connection.execute(_ddl(CreateTable(table)))
++    for index in table.indexes:
++        connection.execute(_ddl(CreateIndex(index)))
++
++
++def migrate(path: Path) -> str:
++    """The version found: `j1` (migrated now) or `j2` (nothing done)."""
++    connection = sqlite3.connect(str(path), timeout=2.0, isolation_level=None)
++    try:
++        version = connection.execute("SELECT version FROM journal_meta WHERE id = 1").fetchone()[0]
++        if version == TO:
++            return version
++        if version != FROM:
++            raise SystemExit(f"Le journal est en version {version} : ce script part de {FROM}.")
++        kept = sqlite3.connect(str(path.with_name("journal.j1.db")))
++        connection.backup(kept)
++        kept.close()
++
++        connection.execute("PRAGMA foreign_keys=OFF")
++        connection.execute("BEGIN IMMEDIATE")
++        try:
++            connection.execute("ALTER TABLE desk_comment ADD COLUMN generation INTEGER NOT NULL DEFAULT 1")
++            before = connection.execute("SELECT count(*) FROM desk_proposal").fetchone()[0]
++            columns = ", ".join(r[1] for r in connection.execute("PRAGMA table_info(desk_proposal)"))
++            connection.execute("DROP INDEX idx_desk_proposal_batch")
++            connection.execute("ALTER TABLE desk_proposal RENAME TO desk_proposal_j1")
++            _create(connection, "desk_proposal")
++            connection.execute(f"INSERT INTO desk_proposal ({columns}) SELECT {columns} FROM desk_proposal_j1")
++            after = connection.execute("SELECT count(*) FROM desk_proposal").fetchone()[0]
++            if after != before:
++                raise RuntimeError(f"desk_proposal : {before} ligne(s) avant, {after} après")
++            connection.execute("DROP TABLE desk_proposal_j1")
++            _create(connection, "desk_run")
++            _create(connection, "desk_removal")
++            broken = connection.execute("PRAGMA foreign_key_check").fetchall()
++            if broken:
++                raise RuntimeError(f"clés étrangères rompues : {broken}")
++            connection.execute("UPDATE journal_meta SET version = ? WHERE id = 1", (TO,))
++            connection.execute("COMMIT")
++        except BaseException:
++            connection.execute("ROLLBACK")
++            raise
++        return version
++    finally:
++        connection.close()
++
++
++def main() -> None:
++    if not journal_exists():
++        print("Pas encore de journal : rien à migrer.")
++        return
++    found = migrate(journal_path())
++    if found == TO:
++        print("Le journal est déjà en version j2 : rien à faire.")
++    else:
++        print("Journal migré de j1 à j2. L'ancien est gardé dans journal.j1.db.")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/world_engine/desk_reads.py b/src/world_engine/desk_reads.py
+index da02174..15e9f52 100644
+--- a/src/world_engine/desk_reads.py
++++ b/src/world_engine/desk_reads.py
+@@ -1,6 +1,9 @@
+ """What the desk shows: a day's thread, its passages as corrected, and the « Suivi » cards (TICKET-0133).
+ 
+-Reads of the journal only, and never `desk_proposal.payload` (INV-20).
++A day's reads are those of its current version, unless a `generation` is
++named (TICKET-0134): a rewrite accepted on a replaced narrative never shows
++on the next one. Reads of the journal only, and never a `payload` nor a
++run's `directives` (INV-20).
+ """
+ 
+ from __future__ import annotations
+@@ -11,6 +14,7 @@ from sqlmodel import Session, select
+ 
+ from .desk_kinds import KIND_BY_KEY
+ from .models.journal import DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal
++from .writes.journal import current_generation
+ 
+ STEP_LABELS_FR: dict[str, str] = {
+     "sorte": "Correction", "passage": "Passage", "fiche": "Fiche", "facette": "Sorte d'information", "fait": "Fait",
+@@ -24,7 +28,8 @@ def corrected_passages(jdb: Session, batch_ref: str, passages: list[str]) -> lis
+     each number, `original` None while untouched."""
+     rows = jdb.exec(
+         select(DeskProposal)
+-        .where(DeskProposal.batch_ref == batch_ref, DeskProposal.kind == "passage", DeskProposal.status == "accepted")
++        .where(DeskProposal.batch_ref == batch_ref, DeskProposal.generation == current_generation(jdb, batch_ref),
++               DeskProposal.kind == "passage", DeskProposal.status == "accepted")
+         .order_by(DeskProposal.decided_at, DeskProposal.id)
+     ).all()
+     latest = {row.passage_number: row.after_text for row in rows}
+@@ -71,9 +76,11 @@ def comment_dict(jdb: Session, comment: DeskComment) -> dict:
+     }
+ 
+ 
+-def thread(jdb: Session, batch_ref: str) -> list[dict]:
+-    """The day's comments, oldest first."""
+-    rows = jdb.exec(select(DeskComment).where(DeskComment.batch_ref == batch_ref)
++def thread(jdb: Session, batch_ref: str, generation: Optional[int] = None) -> list[dict]:
++    """The comments of one version of the day, the current one by default,
++    oldest first."""
++    wanted = generation if generation is not None else current_generation(jdb, batch_ref)
++    rows = jdb.exec(select(DeskComment).where(DeskComment.batch_ref == batch_ref, DeskComment.generation == wanted)
+                     .order_by(DeskComment.created_at, DeskComment.id)).all()
+     return [comment_dict(jdb, row) for row in rows]
+ 
+@@ -81,7 +88,8 @@ def thread(jdb: Session, batch_ref: str) -> list[dict]:
+ def undecided(jdb: Session, batch_ref: str) -> int:
+     """The day's proposals the creator has not answered."""
+     return len(jdb.exec(select(DeskProposal.id).where(
+-        DeskProposal.batch_ref == batch_ref, DeskProposal.status.in_(("proposed", "applying")))).all())
++        DeskProposal.batch_ref == batch_ref, DeskProposal.generation == current_generation(jdb, batch_ref),
++        DeskProposal.status.in_(("proposed", "applying")))).all())
+ 
+ 
+ def card_dict(card: DeskCard) -> dict:
+diff --git a/src/world_engine/journal_db.py b/src/world_engine/journal_db.py
+index 8cfe236..6de77b2 100644
+--- a/src/world_engine/journal_db.py
++++ b/src/world_engine/journal_db.py
+@@ -17,7 +17,7 @@ from contextlib import contextmanager
+ from pathlib import Path
+ from typing import Iterator
+ 
+-from sqlalchemy import event
++from sqlalchemy import event, inspect
+ from sqlalchemy.engine import Engine, make_url
+ from sqlmodel import Session, create_engine
+ 
+@@ -33,6 +33,9 @@ class JournalVersionError(RuntimeError):
+     """The journal on disk is not at `JOURNAL_SCHEMA_VERSION`."""
+ 
+ 
++MIGRATE = "Arrête les deux cockpits, puis lance : python scripts/migrate_journal_j2.py"
++
++
+ def journal_path() -> Path:
+     """The journal of the current database (see the module docstring)."""
+     database = make_url(_dbmod.DATABASE_URL).database
+@@ -61,9 +64,19 @@ def _engine() -> Engine:
+     return _ENGINES[path]
+ 
+ 
++def _check_version(meta: JournalMeta | None) -> None:
++    if meta is not None and meta.version != JOURNAL_SCHEMA_VERSION:
++        raise JournalVersionError(
++            f"Le journal du guichet est en version {meta.version}, le code attend {JOURNAL_SCHEMA_VERSION}. {MIGRATE}")
++
++
+ def ensure_journal() -> None:
+-    """Create the file and its tables if absent, then check its version."""
++    """Create the file and its tables if absent, then check its version. A
++    file at another version is refused before any table is made in it."""
+     journal_path().parent.mkdir(parents=True, exist_ok=True)
++    if inspect(_engine()).has_table(JournalMeta.__tablename__):
++        with Session(_engine()) as jdb:
++            _check_version(jdb.get(JournalMeta, 1))
+     JOURNAL_METADATA.create_all(_engine())
+     with Session(_engine()) as jdb:
+         meta = jdb.get(JournalMeta, 1)
+@@ -71,9 +84,7 @@ def ensure_journal() -> None:
+             meta = JournalMeta(id=1, version=JOURNAL_SCHEMA_VERSION)
+             jdb.add(meta)
+             jdb.commit()
+-        if meta.version != JOURNAL_SCHEMA_VERSION:
+-            raise JournalVersionError(
+-                f"Le journal du guichet est en version {meta.version}, le code attend {JOURNAL_SCHEMA_VERSION}.")
++        _check_version(meta)
+ 
+ 
+ @contextmanager
+diff --git a/src/world_engine/models/journal.py b/src/world_engine/models/journal.py
+index 842b6a6..675477f 100644
+--- a/src/world_engine/models/journal.py
++++ b/src/world_engine/models/journal.py
+@@ -1,4 +1,4 @@
+-"""The desk journal's tables (TICKET-0133, J1): comments, the decisions they took, the proposals they gave and the « Suivi » cards -- in a file of their own beside the sandbox, never in the world's database.
++"""The desk journal's tables (TICKET-0133, J1; TICKET-0134): comments, the decisions they took, the proposals they gave, the « Suivi » cards, a day's versions and the effects she withdrew -- in a file of their own beside the sandbox, never in the world's database.
+ 
+ Their metadata is `JOURNAL_METADATA`, not `SQLModel.metadata`: no boot
+ guard, cascade or `create_all` of the world's database sees them, and
+@@ -19,15 +19,16 @@ from sqlmodel import Field, SQLModel
+ 
+ from .canon import _created_ts, _uuid
+ 
+-JOURNAL_SCHEMA_VERSION = "j1"
++JOURNAL_SCHEMA_VERSION = "j2"
+ JOURNAL_METADATA = MetaData()
+ 
+ COMMENT_STATUSES: tuple[str, ...] = ("thinking", "question", "ready", "failed")
+ DECIDED_BY: tuple[str, ...] = ("modele", "nia")
+ PROPOSAL_KINDS: tuple[str, ...] = (
+     "passage", "fait_modifier", "fait_ajouter", "fait_retirer", "renommer", "relation",
+-    "personnage_creer", "personnage_rattacher",
++    "personnage_creer", "personnage_rattacher", "action_impossible",
+ )
++RUN_MODES: tuple[str, ...] = ("initiale", "garder", "refaire")
+ PROPOSAL_STATUSES: tuple[str, ...] = ("proposed", "applying", "accepted", "refused")
+ CARD_NATURES: tuple[str, ...] = ("nouvelle_sorte", "regle_manquante")
+ CARD_STATUSES: tuple[str, ...] = ("ouverte", "acceptee", "refusee")
+@@ -64,6 +65,7 @@ class DeskComment(JournalBase, table=True):
+     character_ref: str
+     character_name: str
+     batch_ref: str
++    generation: int = Field(default=1, sa_column_kwargs={"server_default": text("1")})  # the version commented
+     day_number: int
+     passage_number: Optional[int] = None   # NULL: the whole day
+     passage_text: Optional[str] = None     # as she read it, corrections included
+@@ -116,7 +118,7 @@ class DeskProposal(JournalBase, table=True):
+     __table_args__ = (
+         CheckConstraint(
+             "kind IN ('passage','fait_modifier','fait_ajouter','fait_retirer','renommer','relation',"
+-            "'personnage_creer','personnage_rattacher')", name="ck_desk_proposal_kind"),
++            "'personnage_creer','personnage_rattacher','action_impossible')", name="ck_desk_proposal_kind"),
+         CheckConstraint("status IN ('proposed','applying','accepted','refused')", name="ck_desk_proposal_status"),
+         Index("idx_desk_proposal_batch", "batch_ref", "created_at"),
+     )
+@@ -125,6 +127,8 @@ class DeskProposal(JournalBase, table=True):
+     comment_id: Optional[str] = Field(default=None, foreign_key="desk_comment.id")  # NULL: from a day's germ
+     world_ref: str
+     batch_ref: str
++    generation: int = Field(default=1, sa_column_kwargs={"server_default": text("1")})
++    replay_of: Optional[str] = Field(default=None, foreign_key="desk_proposal.id")  # the one this replay carried over
+     kind: str
+     title: str
+     before_text: Optional[str] = None
+@@ -164,3 +168,41 @@ class DeskCard(JournalBase, table=True):
+     ticket_text: Optional[str] = None
+     created_at: datetime = _created_ts()
+     decided_at: Optional[datetime] = None
++
++
++class DeskRun(JournalBase, table=True):
++    """One version of a day (TICKET-0134). A day never replayed has none and
++    reads as generation 1; the first replay writes that one, then its own."""
++
++    __tablename__ = "desk_run"
++    __table_args__ = (
++        CheckConstraint("mode IN ('initiale','garder','refaire')", name="ck_desk_run_mode"),
++        Index("idx_desk_run_generation", "batch_ref", "generation", unique=True),
++    )
++
++    id: str = Field(default_factory=_uuid, primary_key=True)
++    world_ref: str
++    batch_ref: str
++    generation: int
++    mode: str
++    narrative: Optional[str] = None  # as she read it, corrections included; NULL while it is the current one
++    directives: Any = Field(sa_column=Column(JSON, nullable=False))  # what the resolution obeys; never displayed
++    created_at: datetime = _created_ts()
++
++
++class DeskRemoval(JournalBase, table=True):
++    """One effect of the day the creator withdrew: the replay rejects it."""
++
++    __tablename__ = "desk_removal"
++    __table_args__ = (Index("idx_desk_removal_batch", "batch_ref", "generation"),)
++
++    id: str = Field(default_factory=_uuid, primary_key=True)
++    batch_ref: str
++    generation: int
++    replay_of: Optional[str] = Field(default=None, foreign_key="desk_removal.id")
++    mutation_ref: str
++    mutation_type: str
++    label: str
++    detail: Optional[str] = None
++    payload: Any = Field(sa_column=Column(JSON, nullable=False))  # what recognises it again; never displayed
++    created_at: datetime = _created_ts()
+diff --git a/src/world_engine/writes/journal.py b/src/world_engine/writes/journal.py
+index 589a653..090fdb4 100644
+--- a/src/world_engine/writes/journal.py
++++ b/src/world_engine/writes/journal.py
+@@ -9,11 +9,12 @@ from __future__ import annotations
+ from datetime import UTC, datetime
+ from typing import Any, Optional
+ 
++from sqlalchemy import func
+ from sqlmodel import Session, select
+ 
+ from ..models.journal import (
+-    CARD_NATURES, CARD_STATUSES, COMMENT_STATUSES, DECIDED_BY, PROPOSAL_KINDS, PROPOSAL_STATUSES,
+-    DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal,
++    CARD_NATURES, CARD_STATUSES, COMMENT_STATUSES, DECIDED_BY, PROPOSAL_KINDS, PROPOSAL_STATUSES, RUN_MODES,
++    DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal, DeskRemoval, DeskRun,
+ )
+ 
+ MAX_COMMENT_CHARS = 2000
+@@ -27,6 +28,11 @@ def _one_of(value: str, allowed: tuple[str, ...], what: str) -> str:
+     return value
+ 
+ 
++def current_generation(jdb: Session, batch_ref: str) -> int:
++    """The day's current version: 1 until it is replayed."""
++    return jdb.exec(select(func.max(DeskRun.generation)).where(DeskRun.batch_ref == batch_ref)).one() or 1
++
++
+ def write_comment(
+     jdb: Session, *, world_ref: str, world_name: str, character_ref: str, character_name: str, batch_ref: str,
+     day_number: int, body: str, passage_number: Optional[int] = None, passage_text: Optional[str] = None,
+@@ -38,8 +44,8 @@ def write_comment(
+         raise ValueError(TOO_LONG)
+     row = DeskComment(
+         world_ref=world_ref, world_name=world_name, character_ref=character_ref, character_name=character_name,
+-        batch_ref=batch_ref, day_number=day_number, body=cleaned, passage_number=passage_number,
+-        passage_text=passage_text,
++        batch_ref=batch_ref, generation=current_generation(jdb, batch_ref), day_number=day_number, body=cleaned,
++        passage_number=passage_number, passage_text=passage_text,
+     )
+     jdb.add(row)
+     jdb.flush()
+@@ -94,11 +100,11 @@ def forget_decisions(jdb: Session, comment_id: str) -> None:
+ def write_proposal(
+     jdb: Session, *, world_ref: str, batch_ref: str, kind: str, title: str, payload: dict[str, Any],
+     comment_id: Optional[str] = None, before_text: Optional[str] = None, after_text: Optional[str] = None,
+-    note: Optional[str] = None, passage_number: Optional[int] = None,
++    note: Optional[str] = None, passage_number: Optional[int] = None, replay_of: Optional[str] = None,
+ ) -> DeskProposal:
+     row = DeskProposal(
+-        world_ref=world_ref, batch_ref=batch_ref, kind=_one_of(kind, PROPOSAL_KINDS, "proposal kind"), title=title,
+-        payload=payload, comment_id=comment_id, before_text=before_text, after_text=after_text, note=note,
++        world_ref=world_ref, batch_ref=batch_ref, generation=current_generation(jdb, batch_ref), replay_of=replay_of,
++        kind=_one_of(kind, PROPOSAL_KINDS, "proposal kind"), title=title, payload=payload, comment_id=comment_id, before_text=before_text, after_text=after_text, note=note,
+         passage_number=passage_number,
+     )
+     jdb.add(row)
+@@ -139,6 +145,42 @@ def decide_card(jdb: Session, card: DeskCard, status: str, ticket_text: Optional
+     jdb.add(card)
+ 
+ 
++def write_run(
++    jdb: Session, *, world_ref: str, batch_ref: str, mode: str, directives: dict[str, Any], narrative: str,
++) -> DeskRun:
++    """A replay opens the day's next version; `narrative` is the text of the
++    version it replaces, which is written too when it had no row yet."""
++    generation = current_generation(jdb, batch_ref)
++    replaced = jdb.exec(select(DeskRun).where(
++        DeskRun.batch_ref == batch_ref, DeskRun.generation == generation)).first()
++    if replaced is None:
++        replaced = DeskRun(world_ref=world_ref, batch_ref=batch_ref, generation=generation, mode="initiale", directives={})
++    replaced.narrative = narrative
++    jdb.add(replaced)
++    row = DeskRun(world_ref=world_ref, batch_ref=batch_ref, generation=generation + 1,
++                  mode=_one_of(mode, RUN_MODES, "run mode"), directives=directives)
++    jdb.add(row)
++    jdb.flush()
++    return row
++
++
++def write_removal(
++    jdb: Session, *, batch_ref: str, mutation_ref: str, mutation_type: str, label: str, detail: Optional[str],
++    payload: Any, replay_of: Optional[str] = None,
++) -> DeskRemoval:
++    row = DeskRemoval(
++        batch_ref=batch_ref, generation=current_generation(jdb, batch_ref), replay_of=replay_of,
++        mutation_ref=mutation_ref, mutation_type=mutation_type, label=label, detail=detail, payload=payload)
++    jdb.add(row)
++    jdb.flush()
++    return row
++
++
++def forget_removal(jdb: Session, removal: DeskRemoval) -> None:
++    """She keeps the effect after all, before any replay."""
++    jdb.delete(removal)
++
++
+ def sweep_interrupted(jdb: Session) -> int:
+     """At the sandbox's start: what a stopped server left half done becomes
+     answerable again. Returns the number of rows changed."""
+diff --git a/tooling/verify/checks/desk_journal.py b/tooling/verify/checks/desk_journal.py
+index 1b4f697..9ea434a 100644
+--- a/tooling/verify/checks/desk_journal.py
++++ b/tooling/verify/checks/desk_journal.py
+@@ -13,12 +13,23 @@ DJ3 -- the file. `journal_exists` False then True after `ensure_journal`, run
+ DJ4 -- it survives. `copy_prod_into_sandbox` into the journal's directory
+    leaves every row and the file's path untouched.
+ DJ5 -- the vocabularies: each CHECK's literals equal its tuple;
+-   `PROPOSAL_KINDS` equals `DESK_KINDS`' keys; `desk-journal-schema.md` names
++   `PROPOSAL_KINDS` is `DESK_KINDS`' keys, then `action_impossible` until
++   the desk offers it (BRIEF-0134-D); `desk-journal-schema.md` names
+    `JOURNAL_SCHEMA_VERSION` once as current, and every table and column.
+ DJ6 -- one writer (AST). No file of `src/world_engine` but
+    `writes/journal.py` and `journal_db.py` constructs a journal model.
+ DJ7 -- `sweep_interrupted`: a `thinking` comment becomes `failed`, an
+    `applying` proposal `proposed`, each with a reason; the rest is untouched.
++DJ8 -- (TICKET-0134) j1 to j2. A j1 file, with a comment, its proposal and an
++   accepted card, is refused by `ensure_journal` with the script's name and
++   gains no table; `migrate` keeps every row, keeps the old file as
++   `journal.j1.db`, and leaves the very tables, columns, CHECKs and indexes a
++   new journal has; the new kind is then accepted; a second run does
++   nothing; a run that fails leaves j1 whole.
++DJ9 -- (TICKET-0134) versions. `write_run` numbers from the first replay,
++   closes the replaced narrative, and refuses an unknown mode; comments,
++   proposals and removals written after it carry the new number, and
++   `desk_reads` shows the current version's alone.
+ 
+ A fresh temp directory -- never Nia's journal.
+ """
+@@ -157,11 +168,12 @@ def rule_dj5() -> None:
+     from world_engine.desk_kinds import DESK_KINDS
+     from world_engine.models import journal as m
+ 
+-    if m.PROPOSAL_KINDS != tuple(k.key for k in DESK_KINDS):
++    if tuple(k for k in m.PROPOSAL_KINDS if k != "action_impossible") != \
++            tuple(k.key for k in DESK_KINDS if k.key != "action_impossible"):
+         fail("DJ5: PROPOSAL_KINDS is not the closed list")
+     want = {"ck_desk_comment_status": m.COMMENT_STATUSES, "ck_desk_decision_by": m.DECIDED_BY,
+             "ck_desk_proposal_kind": m.PROPOSAL_KINDS, "ck_desk_proposal_status": m.PROPOSAL_STATUSES,
+-            "ck_desk_card_nature": m.CARD_NATURES, "ck_desk_card_status": m.CARD_STATUSES}
++            "ck_desk_run_mode": m.RUN_MODES, "ck_desk_card_nature": m.CARD_NATURES, "ck_desk_card_status": m.CARD_STATUSES}
+     got = {c.name: tuple(re.findall(r"'([^']+)'", str(c.sqltext))) for t in m.JOURNAL_METADATA.tables.values()
+            for c in t.constraints if isinstance(c, CheckConstraint)}
+     if got != want:
+@@ -210,8 +222,157 @@ def rule_dj7() -> None:
+             fail("DJ7: the reasons are wrong")
+ 
+ 
++J1_PROPOSAL = """CREATE TABLE desk_proposal (id VARCHAR NOT NULL PRIMARY KEY, comment_id VARCHAR,
++ world_ref VARCHAR NOT NULL, batch_ref VARCHAR NOT NULL, kind VARCHAR NOT NULL, title VARCHAR NOT NULL,
++ before_text VARCHAR, after_text VARCHAR, note VARCHAR, passage_number INTEGER, payload JSON NOT NULL,
++ status VARCHAR DEFAULT 'proposed' NOT NULL, error VARCHAR, result_ref VARCHAR,
++ created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, decided_at DATETIME,
++ CONSTRAINT ck_desk_proposal_kind CHECK (kind IN ('passage','fait_modifier','fait_ajouter','fait_retirer','renommer',
++ 'relation','personnage_creer','personnage_rattacher')),
++ CONSTRAINT ck_desk_proposal_status CHECK (status IN ('proposed','applying','accepted','refused')),
++ FOREIGN KEY(comment_id) REFERENCES desk_comment (id))"""
++
++
++def _j1_file(path: pathlib.Path) -> None:
++    """A journal as TICKET-0133 left it, with one row of each kind that matters."""
++    from sqlalchemy.dialects import sqlite
++    from sqlalchemy.schema import CreateIndex, CreateTable
++
++    from world_engine.models.journal import JOURNAL_METADATA
++
++    con = sqlite3.connect(path)
++    for name in ("journal_meta", "desk_comment", "desk_decision", "desk_option", "desk_card"):
++        table = JOURNAL_METADATA.tables[name]
++        ddl = str(CreateTable(table).compile(dialect=sqlite.dialect()))
++        con.execute("\n".join(ln for ln in ddl.splitlines() if not ln.strip().startswith("generation ")))
++        for index in table.indexes:
++            con.execute(str(CreateIndex(index).compile(dialect=sqlite.dialect())))
++    con.execute(J1_PROPOSAL)
++    con.execute("CREATE INDEX idx_desk_proposal_batch ON desk_proposal (batch_ref, created_at)")
++    con.execute("INSERT INTO journal_meta (id, version) VALUES (1, 'j1')")
++    con.execute("INSERT INTO desk_comment (id, world_ref, world_name, character_ref, character_name, batch_ref, "
++                "day_number, body) VALUES ('c', 'w', 'Aestia', 'p', 'Ana', 'b', 1, 'rouge')")
++    con.execute("INSERT INTO desk_proposal (id, comment_id, world_ref, batch_ref, kind, title, payload) "
++                "VALUES ('p', 'c', 'w', 'b', 'renommer', 't', '{\"name\": \"é\"}')")
++    con.commit()
++    con.close()
++
++
++def _shape(path: pathlib.Path) -> dict:
++    con = sqlite3.connect(path)
++    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
++    shape = {}
++    for name in tables:
++        sql = con.execute("SELECT sql FROM sqlite_master WHERE name = ?", (name,)).fetchone()[0]
++        shape[name] = (sorted(r[1:4] for r in con.execute(f"PRAGMA table_info({name})")),
++                       sorted(re.sub(r"\s", "", c) for c in re.findall(r"CHECK \((.*?\))\)", sql, re.S)),
++                       sorted((r[1], r[2]) for r in con.execute(f"PRAGMA index_list({name})")),
++                       sorted(r[2:5] for r in con.execute(f"PRAGMA foreign_key_list({name})")))
++    con.close()
++    return shape
++
++
++def rule_dj8() -> None:
++    from world_engine import db, journal_db
++
++    sys.path.insert(0, str(ROOT / "scripts"))
++    import migrate_journal_j2 as script
++
++    fresh = _shape(journal_db.journal_path())
++    home = TMP / "old"
++    home.mkdir()
++    path = home / "journal.db"
++    _j1_file(path)
++    saved, db.DATABASE_URL = db.DATABASE_URL, f"sqlite:///{home / 'check.db'}"
++    try:
++        before = _shape(path)
++        try:
++            journal_db.ensure_journal()
++            fail("DJ8: a j1 journal was accepted")
++        except journal_db.JournalVersionError as exc:
++            if "migrate_journal_j2.py" not in str(exc) or _shape(path) != before:
++                fail(f"DJ8: the refusal says {exc}, or changed the file")
++        create = script._create
++        script._create = lambda con, name: (_ for _ in ()).throw(RuntimeError("panne")) if name == "desk_run" else create(con, name)
++        try:
++            script.migrate(path)
++            fail("DJ8: a failed migration went through")
++        except RuntimeError:
++            pass
++        finally:
++            script._create = create
++        if _shape(path) != before:
++            fail("DJ8: a failed migration left the file changed")
++        if script.migrate(path) != "j1" or script.migrate(path) != "j2":
++            fail("DJ8: migrate does not say what it found")
++        if _shape(path) != fresh:
++            got = _shape(path)
++            fail(f"DJ8: migrated and new differ on {[t for t in fresh if fresh[t] != got.get(t)] or sorted(got)}")
++        if not (home / "journal.j1.db").is_file():
++            fail("DJ8: the old journal is not kept")
++        journal_db.ensure_journal()
++        with journal_db.open_journal() as jdb:
++            from world_engine.models.journal import DeskProposal
++
++            row = jdb.get(DeskProposal, "p")
++            if row is None or (row.generation, row.payload, row.comment_id) != (1, {"name": "é"}, "c"):
++                fail("DJ8: the proposal did not survive")
++            row.kind = "action_impossible"
++            jdb.commit()
++    finally:
++        db.DATABASE_URL = saved
++
++
++def rule_dj9() -> None:
++    from world_engine import journal_db
++    from world_engine.desk_reads import corrected_passages, thread, undecided
++    from world_engine.writes.journal import current_generation, set_proposal_status, write_proposal, write_removal, write_run
++
++    def rewrite(jdb, comment, text):
++        row = write_proposal(jdb, world_ref="w", batch_ref="v", kind="passage", title="t", payload={}, comment_id=comment.id,
++                             after_text=text, passage_number=1)
++        set_proposal_status(jdb, row, "accepted")
++        jdb.flush()
++        return row
++
++    with journal_db.open_journal() as jdb:
++        first = _comment(jdb, batch_ref="v", body="un")
++        rewrite(jdb, first, "UN")
++        if current_generation(jdb, "v") != 1 or corrected_passages(jdb, "v", ["a"])[0]["text"] != "UN":
++            fail("DJ9: a day never replayed is not version 1")
++        run = write_run(jdb, world_ref="w", batch_ref="v", mode="garder", directives={}, narrative="ancien")
++        second = _comment(jdb, batch_ref="v", body="deux")
++        late = _proposal(jdb, second.id)
++        late.batch_ref = "v"
++        removal = write_removal(jdb, batch_ref="v", mutation_ref="m", mutation_type="t", label="l", detail=None, payload={})
++        waiting = write_proposal(jdb, world_ref="w", batch_ref="v", kind="renommer", title="t", payload={})
++        if (run.generation, first.generation, second.generation, waiting.generation, removal.generation) != (2, 1, 2, 2, 2):
++            fail("DJ9: the version numbers are wrong")
++        if corrected_passages(jdb, "v", ["a"])[0]["original"] is not None:
++            fail("DJ9: a rewrite of the replaced narrative shows on the new one")
++        if [c["body"] for c in thread(jdb, "v")] != ["deux"] or [c["body"] for c in thread(jdb, "v", 1)] != ["un"]:
++            fail("DJ9: the thread mixes versions")
++        if undecided(jdb, "v") != 1:
++            fail(f"DJ9: {undecided(jdb, 'v')} undecided")
++        write_run(jdb, world_ref="w", batch_ref="v", mode="refaire", directives={}, narrative="deuxième")
++        from sqlmodel import select
++
++        from world_engine.models.journal import DeskRun
++
++        got = [(r.generation, r.mode, r.narrative) for r in jdb.exec(
++            select(DeskRun).where(DeskRun.batch_ref == "v").order_by(DeskRun.generation)).all()]
++        if got != [(1, "initiale", "ancien"), (2, "garder", "deuxième"), (3, "refaire", None)]:
++            fail(f"DJ9: the runs are {got}")
++        try:
++            write_run(jdb, world_ref="w", batch_ref="v", mode="autre", directives={}, narrative="x")
++            fail("DJ9: an unknown mode was written")
++        except ValueError:
++            pass
++        jdb.rollback()
++
++
+ def main() -> None:
+-    for rule in (rule_dj1, rule_dj2, rule_dj3, rule_dj4, rule_dj5, rule_dj6, rule_dj7):
++    for rule in (rule_dj1, rule_dj2, rule_dj3, rule_dj4, rule_dj5, rule_dj6, rule_dj7, rule_dj8, rule_dj9):
+         try:
+             rule()
+         except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
+@@ -220,7 +381,7 @@ def main() -> None:
+         for msg in FAILURES:
+             print(f"FAIL: {msg}")
+         sys.exit(1)
+-    print("PASS: desk_journal -- DJ1-DJ7: the journal's own file, metadata, version and writers; it survives a copy")
++    print("PASS: desk_journal -- DJ1-DJ9: the journal's own file, metadata, version, migration, writers and day versions; it survives a copy")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tooling/verify/checks/json_ui_boundary.py b/tooling/verify/checks/json_ui_boundary.py
+index 1b68edb..ea8191f 100644
+--- a/tooling/verify/checks/json_ui_boundary.py
++++ b/tooling/verify/checks/json_ui_boundary.py
+@@ -130,6 +130,10 @@ JSON_COLUMN_ALLOWLIST = {
+     # TICKET-0133 (BRIEF-0133-B): what « Accepter » runs for a desk proposal;
+     # the page shows its title and its before/after texts, never this column.
+     "DeskProposal.payload",
++    # TICKET-0134: what the resolution obeys, and what recognises a withdrawn
++    # effect; read by code alone, never by a page.
++    "DeskRun.directives",
++    "DeskRemoval.payload",
+ }
+ 
+ 

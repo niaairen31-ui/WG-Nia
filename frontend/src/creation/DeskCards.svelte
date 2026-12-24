@@ -1,7 +1,8 @@
 <script>
   /* TICKET-0133 (C1, R2): « Demandes du guichet », at the head of « Suivi » --
      each request the Atelier's agent could not do: the creator's words, what
-     it understood, why its list does not do it, the kind it imagines.
+     it understood, why its list does not do it, the kind it imagines; and
+     each missing rule (TICKET-0134).
      « Accepté » gives the text to paste in the chat. Nothing when no card. */
   import { untrack } from 'svelte';
   import { answerCard, copyTicket, deskCards, loadDeskCards } from './deskCards.svelte.js';
@@ -27,7 +28,7 @@
       <details><summary>Le passage commenté</summary><div class="desk-card-passage">{c.passage_text}</div></details>
     {/if}
     <p><strong>Ce que l'agent a compris :</strong> {c.understood}</p>
-    <p><strong>Pourquoi il ne peut pas :</strong> {c.reason}</p>
+    <p><strong>{c.nature === 'regle_manquante' ? "Pourquoi c'est impossible" : 'Pourquoi il ne peut pas'} :</strong> {c.reason}</p>
     {#if c.status === 'ouverte'}
       <div class="desk-card-actions">
         <button class="btn-approve" disabled={deskCards.busy} onclick={() => answerCard(c.id, 'accepter')}>Accepté</button>

@@ -74,14 +74,21 @@ def rule_dc2(client) -> None:
 
 def rule_dc3() -> None:
     from world_engine.desk_kinds import DESK_KINDS
-    from world_engine.desk_ticket import TITLES, ticket_text
+    from world_engine.desk_ticket import FRAMES, TITLES, ticket_text
     from world_engine.journal_db import open_journal
     from world_engine.models.journal import CARD_NATURES
 
     if set(TITLES) != set(CARD_NATURES):
         fail(f"DC3: the titles are {sorted(TITLES)}")
     with open_journal() as jdb:
-        text = ticket_text(_cards(jdb, 1)[0])
+        card = _cards(jdb, 1)[0]
+        text = ticket_text(card)
+        card.nature = "regle_manquante"
+        rule = ticket_text(card)
+        jdb.rollback()
+    if set(FRAMES) != set(CARD_NATURES) or FRAMES["regle_manquante"][0] not in rule or FRAMES["nouvelle_sorte"][0] in rule \
+            or not rule.startswith("J'ouvre un ticket : Ajouter une règle manquante"):
+        fail(f"DC3: a missing rule is asked as {rule[:120]!r}")
     for needle in ("« demande 0 »", "Aestia", "jour 4", "« Le passage. »", "Compris.", "Raison.", "Annuler un effet",
                    *(k.label.lower() for k in DESK_KINDS)):
         if needle not in text:

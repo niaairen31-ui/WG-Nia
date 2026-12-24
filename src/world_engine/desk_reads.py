@@ -1,6 +1,9 @@
 """What the desk shows: a day's thread, its passages as corrected, and the « Suivi » cards (TICKET-0133).
 
-Reads of the journal only, and never `desk_proposal.payload` (INV-20).
+A day's reads are those of its current version, unless a `generation` is
+named (TICKET-0134): a rewrite accepted on a replaced narrative never shows
+on the next one. Reads of the journal only, and never a `payload` nor a
+run's `directives` (INV-20).
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from sqlmodel import Session, select
 
 from .desk_kinds import KIND_BY_KEY
 from .models.journal import DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal
+from .writes.journal import current_generation
 
 STEP_LABELS_FR: dict[str, str] = {
     "sorte": "Correction", "passage": "Passage", "fiche": "Fiche", "facette": "Sorte d'information", "fait": "Fait",
@@ -24,7 +28,8 @@ def corrected_passages(jdb: Session, batch_ref: str, passages: list[str]) -> lis
     each number, `original` None while untouched."""
     rows = jdb.exec(
         select(DeskProposal)
-        .where(DeskProposal.batch_ref == batch_ref, DeskProposal.kind == "passage", DeskProposal.status == "accepted")
+        .where(DeskProposal.batch_ref == batch_ref, DeskProposal.generation == current_generation(jdb, batch_ref),
+               DeskProposal.kind == "passage", DeskProposal.status == "accepted")
         .order_by(DeskProposal.decided_at, DeskProposal.id)
     ).all()
     latest = {row.passage_number: row.after_text for row in rows}
@@ -59,7 +64,7 @@ def comment_dict(jdb: Session, comment: DeskComment) -> dict:
     waiting = next((d for d in decisions if d.key is None), None)
     proposals = jdb.exec(select(DeskProposal).where(DeskProposal.comment_id == comment.id)
                          .order_by(DeskProposal.created_at, DeskProposal.id)).all()
-    carded = jdb.exec(select(DeskCard.id).where(DeskCard.comment_id == comment.id)).first()
+    carded = jdb.exec(select(DeskCard.nature).where(DeskCard.comment_id == comment.id)).first()
     return {
         "id": comment.id, "passage_number": comment.passage_number, "body": comment.body, "status": comment.status,
         "error": comment.error,
@@ -67,21 +72,33 @@ def comment_dict(jdb: Session, comment: DeskComment) -> dict:
                        for d in decisions if d.key is not None and d.label],
         "question": _question_dict(jdb, waiting) if waiting is not None else None,
         "proposals": [proposal_dict(p) for p in proposals],
-        "sent_to_suivi": carded is not None,
+        "sent_to_suivi": carded is not None, "card_nature": carded,
     }
 
 
-def thread(jdb: Session, batch_ref: str) -> list[dict]:
-    """The day's comments, oldest first."""
-    rows = jdb.exec(select(DeskComment).where(DeskComment.batch_ref == batch_ref)
+def thread(jdb: Session, batch_ref: str, generation: Optional[int] = None) -> list[dict]:
+    """The comments of one version of the day, the current one by default,
+    oldest first."""
+    wanted = generation if generation is not None else current_generation(jdb, batch_ref)
+    rows = jdb.exec(select(DeskComment).where(DeskComment.batch_ref == batch_ref, DeskComment.generation == wanted)
                     .order_by(DeskComment.created_at, DeskComment.id)).all()
     return [comment_dict(jdb, row) for row in rows]
+
+
+def carried(jdb: Session, batch_ref: str) -> list[dict]:
+    """The corrections the last replay carried over, in its order: those that
+    passed, and those that did not with their reason (TICKET-0134, C1)."""
+    rows = jdb.exec(select(DeskProposal).where(
+        DeskProposal.batch_ref == batch_ref, DeskProposal.generation == current_generation(jdb, batch_ref),
+        DeskProposal.replay_of.is_not(None)).order_by(DeskProposal.created_at, DeskProposal.id)).all()
+    return [proposal_dict(row) for row in rows]
 
 
 def undecided(jdb: Session, batch_ref: str) -> int:
     """The day's proposals the creator has not answered."""
     return len(jdb.exec(select(DeskProposal.id).where(
-        DeskProposal.batch_ref == batch_ref, DeskProposal.status.in_(("proposed", "applying")))).all())
+        DeskProposal.batch_ref == batch_ref, DeskProposal.generation == current_generation(jdb, batch_ref),
+        DeskProposal.status.in_(("proposed", "applying")))).all())
 
 
 def card_dict(card: DeskCard) -> dict:
