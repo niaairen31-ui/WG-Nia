@@ -21140,6 +21140,59 @@ Deferred to TICKET-0133: the comment desk, its closed list, the
 « Suivi » cards, the journal (J1). To TICKET-0134: the snapshots (H1),
 « Rejouer la journée », the « règle manquante » report (D1).
 
+## TICKET-0133 -- the Atelier's desk (BRIEF-0133-a, BRIEF-0133-b, BRIEF-0133-c, BRIEF-0133-d, BRIEF-0133-e, BRIEF-0133-f, BRIEF-0133-g, no schema change)
+
+Nia comments a day in the sandbox and an agent proposes the corrections,
+to the world and to the narrative; nothing is applied without her click.
+
+C1, N1 -- the agent chooses in a closed list, `desk_kinds.DESK_KINDS`:
+rewrite a passage, change, add or remove a fact, rename, change a
+relation, create a character, tie an unnamed person to a fiche. The page's
+note reads the same list. Renaming, relations and removing a fact were
+first left to « Suivi »; Nia asked why, and the creator's CRUD already
+wrote them. What stays out has no safe path yet: a missing rule and an
+undone effect (TICKET-0134), money, items, quests, skills, ranks, new
+places or factions.
+
+E1′, O1 -- a comment is a chain of small closed questions
+(`desk_agent`), each over options the code drew and coded, each kept as a
+`desk_decision`. `decision_client` asks a decision model
+(`/v1/systemone`: Nimble, Tev1, Clef-Flash) or any chat model held to a
+JSON schema, picked from the name set on the `desk_decision` prompt.
+Under `CONFIDENCE_FLOOR` the creator is asked; `recit` alone never asks, it
+proposes. A writing model then gives the words (`desk_writer`), checked by
+code. `scripts/bench_desk.py` measures the models on labelled French
+comments, with the very questions the desk asks. Rejected: O2, a second
+model settling a doubt silently.
+
+J1 -- the journal is a SQLite file of its own beside the sandbox,
+`journal.db`, on its own metadata, described in `desk-journal-schema.md`:
+« Recopier » never touches it and no boot guard of the world's database
+sees it. **INV-73.** Held in `.claude/rules/desk.md`. Gate:
+`desk_journal.py`. Rejected: J2, in the prod database.
+
+« Accepter » goes through `desk_apply.accept` alone, in the sandbox alone,
+by the creator's existing routes and writers; a fact is always changed as a
+`correction`, so nobody keeps the old text. The proposal is marked
+`applying` before any write, the two files having no common transaction. A
+passage writes no table: the thread reads it, and « Satisfaite » publishes
+the corrected text. **INV-74.** Held in `.claude/rules/desk.md`. Gates:
+`desk_agent.py`, `desk_apply.py`.
+
+P1 -- the day's `entity_creation` proposals are handled in the Atelier
+(create, tie, drop). R2 -- the cards are read and answered in « Suivi »,
+in the sandbox and in prod; « Accepté » gives the text that opens a ticket
+(`desk_ticket`). Rejected: R1, the sandbox only.
+
+I1 -- the day's narrator is told the `physique` and `tenue` of its
+character and of the people he may name, as he knows them
+(`day_appearance`), in prod as in the sandbox: a corrected outfit would
+otherwise be invented again the next day. Gate: `day_appearance.py`.
+
+Deferred to TICKET-0134: « Rejouer la journée », the `regle_manquante`
+cards. To TICKET-0135: carrying the accepted corrections to prod; the
+journal keeps what each one ran.
+
 ---
 
 *Co-built with Claude, June 2026.*

@@ -193,6 +193,7 @@
 - `desk_kinds.py` — The desk's closed list: every kind of correction the Atelier's agent may propose, and the confidence floor under which it asks the creator (TICKET-0133, C1, N1, O1).
 - `desk_questions.py` — The desk's questions: each decision as one closed choice, worded once for the agent and the bench (TICKET-0133, C1, O1).
 - `desk_reads.py` — What the desk shows: a day's thread, its passages as corrected, and the « Suivi » cards (TICKET-0133).
+- `desk_ticket.py` — The text « Accepter » gives on a « Suivi » card: one request outside the desk's list, ready to paste in the planning chat (TICKET-0133, C1).
 - `desk_writer.py` — The desk's words: the passage, the fact, the name and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
 - `draft_world.py` — What a draft adds from its world -- the names it may cite, the fields it fills, and code's judgment of its answer (TICKET-0124, BRIEF-0124-G; A2, G2).
 - `encounters.py` — Encounter registry writer and reads (TICKET-0091, BRIEF-0091-C, C-07).
@@ -353,6 +354,7 @@
 - `day_runs.py` — The creator's view of the day worker: failed days, relaunch, abandon, what runs now (TICKET-0128, M1, Z1, Y1).
 - `debts.py` — Debt routes (TICKET-0110, BRIEF-0110-B, contract C-07).
 - `desk.py` — The desk's routes: the thread of one day, its comments, the answers to its questions, its proposals and its unnamed people (TICKET-0133, C1, N1, O1, P1).
+- `desk_cards.py` — The desk's « Suivi » cards: the requests outside the closed list, read and answered from the sandbox and from prod alike (TICKET-0133, C1, R2).
 - `event_types.py` — The event journal's vocabulary routes (TICKET-0114, BRIEF-0114-B; decisions B1, C1, D1, T3 and W1 of the conditions series) -- creator CRUD, a sanctioned canon-write path:
 - `link_agent.py` — NPC link agent — batch staging lifecycle, pair-pass, coherence pass and commit routes (TICKET-0036, BRIEF-0036-a/b/c).
 - `lore.py` — Lore consultation routes (TICKET-0085, BRIEF-0085-c).
@@ -502,6 +504,7 @@
 - `decisions_index.py` — Regenerate-and-diff gate: the committed DECISIONS_INDEX.md must equal a fresh regeneration from ARCHITECTURE_DECISIONS.md, and every header added since the grandfathered baseline must match the strict header pattern.
 - `desk_agent.py` — G1 check for TICKET-0133 (BRIEF-0133-C) -- the desk reads a comment as closed choices, asks the creator on a doubt, proposes and never applies (INV-74).
 - `desk_apply.py` — G1 check for TICKET-0133 (BRIEF-0133-D) -- a proposal reaches the world only by the creator's click, in the sandbox only, through the creator's own paths (INV-74).
+- `desk_cards.py` — G1 check for TICKET-0133 (BRIEF-0133-G) -- a request outside the desk's list is a card in « Suivi », in the sandbox and in prod, and « Accepté » gives a text to paste (C1, R2).
 - `desk_decisions.py` — G1 check for TICKET-0133 (BRIEF-0133-A) -- the desk's closed list, its questions and its decision client hold together, and the bench asks the same questions with nothing but Ollama.
 - `desk_journal.py` — G1 check for TICKET-0133 (BRIEF-0133-B) -- the desk journal is a file of its own that survives « Recopier », with its own schema, version and writers (INV-73).
 - `desk_ui.py` — G1 check for TICKET-0133 (BRIEF-0133-F) -- the Atelier shows the desk: passages to comment, proposals under each comment, people without a fiche, and the closed list as served.

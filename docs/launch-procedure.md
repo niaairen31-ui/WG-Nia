@@ -76,3 +76,11 @@ python scripts/cockpit.py --ouvrir  # http://127.0.0.1:8002
 - A `WORLD_ENGINE_DATABASE_URL` set anywhere (a `.env` included) makes the
   sandbox refuse to start: the sandbox never points at another file.
 - Prod keeps running on 8000 in its own terminal; the copy only reads it.
+- The desk's prompts must be in the copied prod: once, with the sandbox and
+  prod cockpits stopped, `$env:WORLD_ENGINE_ENV = "prod"` then
+  `python scripts/apply_ticket_0133_desk_prompts.py`, and copy again.
+- The desk's journal, `~/.world_engine/sandbox/journal.db`, is kept by a
+  copy: comments, corrections and « Suivi » cards stay.
+- `python scripts/bench_desk.py` compares the decision models installed in
+  Ollama (TICKET-0133); the one that wins goes in Création, Prompts,
+  « Guichet — une décision ».

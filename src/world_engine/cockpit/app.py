@@ -68,6 +68,7 @@ from .routes import day as _routes_day
 from .routes import day_runs as _routes_day_runs
 from .routes import debts as _routes_debts
 from .routes import desk as _routes_desk
+from .routes import desk_cards as _routes_desk_cards
 from .routes import event_types as _routes_event_types
 from .routes import dashboard as _routes_dashboard
 from .routes import link_agent as _routes_link_agent
@@ -150,6 +151,7 @@ app.include_router(_routes_active_pc.router)
 app.include_router(_routes_day_runs.router)
 app.include_router(_routes_atelier.router)
 app.include_router(_routes_desk.router)
+app.include_router(_routes_desk_cards.router)
 app.include_router(_routes_regions.router)
 app.include_router(_routes_prompts.router)
 app.include_router(_routes_mutations.router)

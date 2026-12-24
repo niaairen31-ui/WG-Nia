@@ -4,10 +4,12 @@
      dashboard -- each metric a question, its numbers and the decision codes
      it watches, no threshold (E2) -- the deferrals she watches with their
      reactivation condition, and the export of the same scope for a deeper
-     analysis. One world or all (J1), two real-world days. Reads only; its
+     analysis. One world or all (J1), two real-world days. Reads only, but
+     for the desk's cards above it (DeskCards.svelte, TICKET-0133); its
      CREATION_ISLANDS entry declares origin 'new'. State and requests live
      in dashboard.svelte.js. */
   import { untrack } from 'svelte';
+  import DeskCards from './DeskCards.svelte';
   import { dashboardState, loadDashboard, exportDashboard, share } from './dashboard.svelte.js';
 
   // Loaded once when the island mounts; the selectors reload on change.
@@ -26,6 +28,7 @@
 </script>
 
 <div class="dashboard">
+  <DeskCards />
   <div class="queue-panel">
     <div class="queue-body">
       <div class="inline">
