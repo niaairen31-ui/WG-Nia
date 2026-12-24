@@ -4,8 +4,8 @@ Through `TestClient(app)`, on `desk_agent.py`'s fixture and scripted model.
 
 DP1 -- the door. `APPLIERS`' keys equal the closed list; `accept`'s first
    statement after its docstring is `require_sandbox()`; it is the only
-   function naming `APPLIERS`, and only `routes/desk.py` calls `accept(`
-   (AST). Outside the sandbox every route of `routes/desk.py` answers 403.
+   function naming `APPLIERS`, and only `routes/desk.py` and the replay
+   (`cockpit/desk_replay.py`) import it (AST). Outside the sandbox every route of `routes/desk.py` answers 403.
 DP2 -- every kind applied, read back from the world: a passage changes the
    day's corrected text and no table; an impossible action changes no table
    (the replay reads it); a fact changed keeps its id, with
@@ -93,7 +93,7 @@ def rule_dp1(client, ids) -> None:
     callers = {p.relative_to(PKG).as_posix() for p in PKG.rglob("*.py")
                for n in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
                if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("desk_apply")}
-    if callers != {ROUTES.relative_to(PKG).as_posix()}:
+    if callers != {ROUTES.relative_to(PKG).as_posix(), "cockpit/desk_replay.py"}:
         fail(f"DP1: desk_apply is imported by {sorted(callers)}")
     dbmod.IS_SANDBOX = False
     routes = [r for r in router.routes]

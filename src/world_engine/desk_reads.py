@@ -85,6 +85,15 @@ def thread(jdb: Session, batch_ref: str, generation: Optional[int] = None) -> li
     return [comment_dict(jdb, row) for row in rows]
 
 
+def carried(jdb: Session, batch_ref: str) -> list[dict]:
+    """The corrections the last replay carried over, in its order: those that
+    passed, and those that did not with their reason (TICKET-0134, C1)."""
+    rows = jdb.exec(select(DeskProposal).where(
+        DeskProposal.batch_ref == batch_ref, DeskProposal.generation == current_generation(jdb, batch_ref),
+        DeskProposal.replay_of.is_not(None)).order_by(DeskProposal.created_at, DeskProposal.id)).all()
+    return [proposal_dict(row) for row in rows]
+
+
 def undecided(jdb: Session, batch_ref: str) -> int:
     """The day's proposals the creator has not answered."""
     return len(jdb.exec(select(DeskProposal.id).where(

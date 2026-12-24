@@ -1,7 +1,8 @@
 """What the Atelier reads: a player character's days, the current one's declaration, passages and effects, and what still waits for the creator (TICKET-0132, L1, M1, P1).
 
 Reads only: no model, no write, and no proposal payload (INV-20) -- an
-effect shows its type, status, rationale and note. `passages` is the one
+effect shows its type, status, rationale and note, and whether the desk
+can withdraw it (TICKET-0134). `passages` is the one
 cut of a narrative into numbered passages: blank-line-separated blocks,
 each step's band marker kept (`day_narration.assemble_beats`).
 """
@@ -138,7 +139,9 @@ def day_detail(db: Session, pass_play: PassPlay) -> dict:
         .order_by(ProposedMutation.proposed_at, ProposedMutation.id)
     ).all()
     effects = [{
+        "id": row.id,
         "label": EFFECT_LABELS_FR.get(row.mutation_type, row.mutation_type),
+        "removable": row.status == "applied" and row.mutation_type != "entity_creation",
         "status": row.status,
         "status_label": EFFECT_STATUS_FR.get(row.status, row.status),
         "rationale": row.rationale,

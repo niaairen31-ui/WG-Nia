@@ -17,7 +17,8 @@ paths:
 The creator comments a day in the sandbox; an agent reads the comment as a
 chain of closed choices and proposes corrections; she accepts each one. A
 new kind is one `DeskKind`, one step of `desk_agent`, one `APPLIERS` entry
-and one value of `PROPOSAL_KINDS` (a journal schema change).
+and one value of `PROPOSAL_KINDS` (a journal schema change). A day replayed
+opens a version (`desk_run`): the desk shows and answers the last one only.
 
 ## Invariants
 
@@ -30,6 +31,7 @@ and one value of `PROPOSAL_KINDS` (a journal schema change).
 - **INV-74** The desk changes the world only on the creator's click, and
   only in the sandbox: `desk_apply.accept` starts with `require_sandbox()`
   and is the one caller of `APPLIERS`, whose keys are the closed list;
+  a replay (INV-75) goes through it again for what she had accepted;
   reading a comment writes the journal alone. A model picks by code among
   options the code drew; under `CONFIDENCE_FLOOR` the creator is asked.
   A request outside the list becomes a card, never a write.

@@ -31,6 +31,7 @@ from .day_runs import _active_world_day
 DAY_CLOSED = "Cette journée n'est plus à corriger."
 COMMENT_NOT_FOUND = "Commentaire introuvable."
 PROPOSAL_NOT_FOUND = "Proposition introuvable."
+OLD_VERSION = "La journée a été rejouée depuis : ceci appartient à son ancienne version."
 GERM_NOT_FOUND = "Cette personne de la journée a déjà été traitée."
 
 
@@ -121,11 +122,18 @@ def add_comment(body: CommentBody, db: Session = Depends(get_session), jdb: Sess
     return _read(db, jdb, comment, day)
 
 
+def _current(row: DeskComment | DeskProposal, jdb: Session) -> None:
+    """G1 (TICKET-0134): a replaced version is read, never answered."""
+    if row.generation != _journal.current_generation(jdb, row.batch_ref):
+        raise HTTPException(status_code=409, detail=OLD_VERSION)
+
+
 def _comment(comment_id: str, status: str, db: Session, jdb: Session) -> tuple[DeskComment, DeskDay]:
     comment = jdb.get(DeskComment, comment_id)
     if comment is None:
         raise HTTPException(status_code=404, detail=COMMENT_NOT_FOUND)
     day = desk_day(db, jdb, _open_day(comment.batch_ref, db))
+    _current(comment, jdb)
     if comment.status != status:
         raise HTTPException(status_code=409, detail="Ce commentaire n'attend pas cela.")
     return comment, day
@@ -169,6 +177,7 @@ def _proposal(proposal_id: str, db: Session, jdb: Session) -> tuple[DeskProposal
     if proposal is None:
         raise HTTPException(status_code=404, detail=PROPOSAL_NOT_FOUND)
     _open_day(proposal.batch_ref, db)
+    _current(proposal, jdb)
     return proposal, proposal.world_ref
 
 

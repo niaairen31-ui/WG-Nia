@@ -7,6 +7,7 @@ paths:
   - "src/world_engine/day_*.py"
   - "src/world_engine/cockpit/day_*.py"
   - "src/world_engine/sandbox.py"
+  - "src/world_engine/cockpit/desk_replay.py"
 ---
 
 # The active player character and the day chain
@@ -35,3 +36,11 @@ sandbox, a resolved day's proposals apply themselves.
   `entity_creation` nor a `quest_offer_creation`; the day worker calls
   it only after a resolution, only when `db.IS_SANDBOX`, and its
   failure is never a day failure. -- enforced by `sandbox_apply.py`
+- **INV-75** The sandbox can go back to before a day, and only there:
+  `day_snapshot` copies the whole database before each stage of a day
+  (never a day failure) and `restore` puts it back through SQLite's
+  backup API, both starting with `require_sandbox()`. `desk_replay` is
+  the one caller of `restore`: it holds the worker still
+  (`day_runner.no_day_running`), refuses when another day or the schema
+  moved since, and never touches the desk journal's file.
+  -- enforced by `day_snapshot.py`, `desk_replay.py`
