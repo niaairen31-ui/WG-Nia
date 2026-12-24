@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from ... import day_plan_select, day_plans, day_rewrite, quest_reads
+from ...day_appearance import with_appearances
 from ...day_choice import choose
 from ...day_concordance import AmbiguousMention, ConcordanceResult, concord, emit_germs
 from ...day_extract import extract_factions, extract_persons, extract_places
@@ -854,7 +855,7 @@ def resolve_day(batch_id: str, db: Session) -> dict:
     outcomes = resolve_steps(agenda, character, db, veto_retained=veto_retained)
 
     concordance_result = _read_day_rewrite_concordance(pass_play, world_id, db)
-    fact_sheet = freeze_facts(outcomes, concordance_result, batch, character, db)
+    fact_sheet = with_appearances(db, freeze_facts(outcomes, concordance_result, batch, character, db), character.id)
 
     if not outcomes:
         # BRIEF-0078-b: a step whose own requirements are unmet no longer
