@@ -96,15 +96,28 @@ def _record_failure(batch_id: str, stage: str, exc: BaseException) -> str:
     return code
 
 
-def _auto_apply(db: Session, pass_play_id: str) -> None:
-    """The sandbox's auto-apply of a resolved day (INV-72); never a day failure."""
+def _auto_apply(db: Session, pass_play_id: str, batch_id: str) -> None:
+    """The sandbox's auto-apply of a resolved day (INV-72), once the effects
+    she withdrew are rejected; never a day failure."""
     from . import day_sandbox as _sandbox
+    from .day_replay import withdraw_effects
 
     try:
         db.expire_all()
+        withdraw_effects(db, pass_play_id, batch_id)
         _sandbox.auto_apply_day(db, pass_play_id)
     except Exception:  # noqa: BLE001 -- the resolved day stays resolved
         _log.exception("day_runner: auto-apply of day %s failed", pass_play_id)
+
+
+def _obeyed(batch_id: str) -> dict:
+    """In the sandbox, what a replayed day's resolution obeys (TICKET-0134)."""
+    if not _dbmod.IS_SANDBOX:
+        return {}
+    from .day_replay import directives_of
+
+    directives = directives_of(batch_id)
+    return {"directives": directives} if directives is not None else {}
 
 
 def _snapshot(batch_id: str, stage: str) -> None:
@@ -143,14 +156,14 @@ def run_day(batch_id: str) -> Optional[str]:
                 if pass_play is not None and pass_play.status == "resolving":
                     stage = "resolve"
                     _snapshot(batch_id, stage)
-                    _day.resolve_day(batch_id, db)
+                    _day.resolve_day(batch_id, db, **_obeyed(batch_id))
                     resolved = True
             except Exception as exc:  # noqa: BLE001 -- B2: every failure is written
                 db.rollback()
                 _log.warning("day_runner: day %s failed at %s: %s", batch_id, stage, exc)
                 return _record_failure(batch_id, stage, exc)
             if resolved and _dbmod.IS_SANDBOX:
-                _auto_apply(db, pass_play.id)
+                _auto_apply(db, pass_play.id, batch_id)
         return None
     finally:
         _STATE["running"] = None

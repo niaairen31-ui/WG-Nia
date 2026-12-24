@@ -136,6 +136,7 @@ def rule_ds2(engine, snap, ids) -> None:
             fail(f"DS2: after restore: {names}, {tables} table(s) born after, {mode}, {sound}")
     if journal.read_bytes() != b"the desk's own":
         fail("DS2: the journal's file changed")
+    journal.unlink()
 
 
 def rule_ds3(engine, snap, ids) -> None:

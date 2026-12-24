@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from random import randint
+from typing import Optional
 
 
 @dataclass(frozen=True)
@@ -26,12 +27,17 @@ class Verdict:
     band: str  # "failure" | "partial" | "success"
 
 
-def resolve_physical(domain: str, player_tier: int, npc_tier: int = 0) -> Verdict:
+def resolve_physical(
+    domain: str, player_tier: int, npc_tier: int = 0, dice: Optional[tuple[int, int]] = None,
+) -> Verdict:
     """Roll 2d6 + (player_tier - npc_tier) and band the result.
 
     Bands: <= 6 -> "failure", 7-9 -> "partial", >= 10 -> "success".
+    `dice` are an earlier roll kept by a replayed day (TICKET-0134, A1);
+    None rolls.
     """
-    dice = (randint(1, 6), randint(1, 6))
+    if dice is None:
+        dice = (randint(1, 6), randint(1, 6))
     modifier = player_tier - npc_tier
     total = sum(dice) + modifier
 

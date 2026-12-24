@@ -173,6 +173,7 @@
 - `day_appearance.py` — What the day's character sees of the people the narrator may name: their `physique` and `tenue`, as he knows them (TICKET-0133, I1).
 - `day_choice.py` — Model choice among narrowed candidates (TICKET-0094, H2).
 - `day_concordance.py` — Concordance and germ emission (TICKET-0075, BRIEF-0075-c — decision C1: **the resolver never authors**; robustness and casting, TICKET-0081, BRIEF-0081-a — decisions G2, C2-partition, F1, E2c).
+- `day_directives.py` — What a replayed day must obey: the dice it keeps and the action the creator declared impossible (TICKET-0134, A1, B1).
 - `day_events.py` — Journée proposes the event a completed step's objective names (TICKET-0119, BRIEF-0119-F; decisions Bt1, M-c and V1 of the conditions series).
 - `day_extract.py` — Day-declaration extraction passes (TICKET-0075, BRIEF-0075-c — the extraction-and-concordance step; decision C1: the resolver never authors).
 - `day_feasibility.py` — The feasibility veto (TICKET-0075, BRIEF-0075-g — decision Y1).
@@ -302,6 +303,7 @@
 - `day_declare.py` — A declared day, from either shell: written at once, then handed to the day worker (TICKET-0128, K1).
 - `day_plan_finalize.py` — Plan finalizers, relocated from `cockpit/routes/day.py` for module-budget headroom (TICKET-0121, BRIEF-0121-D) -- the `day_reconcile_apply.py` precedent.
 - `day_reconcile_apply.py` — Reconciliation finalizers, relocated from `cockpit/routes/day.py` for module-budget headroom (TICKET-0077, BRIEF-0077-a) — the `models/config.py::AgendaStep` relocation precedent.
+- `day_replay.py` — What the day worker reads from the desk journal when it runs a day in the sandbox: what a replay must obey, and the effects the creator withdrew (TICKET-0134, A1, B1, F1).
 - `day_runner.py` — One background worker plans then resolves each declared day, one at a time, in arrival order; a failure is written, never silent (TICKET-0128, B2, K1, S1, R1, L1).
 - `day_sandbox.py` — In the sandbox only, a resolved day's proposals apply themselves through the review button's own path, with no review recorded (TICKET-0132, F1, P1; INV-72).
 - `desk_apply.py` — « Accepter » at the desk: one proposal the creator accepted, written through the creator's own paths, in the sandbox only (TICKET-0133, E1′; INV-74).
@@ -488,6 +490,7 @@
 - `day_choice.py` — G1 check for TICKET-0094 — Concordance H2, the model chooses and the code judges.
 - `day_concordance.py` — Structural gate for the extraction-and-concordance step (TICKET-0075, BRIEF-0075-c — decision C1: the resolver never authors).
 - `day_concordance_golden.py` — Golden-case fixture for `day_concordance.concord` (TICKET-0081, BRIEF-0081-a) and `day_concordance.emit_germs` (BRIEF-0081-c).
+- `day_directives.py` — G1 check for TICKET-0134 (BRIEF-0134-C) -- a replayed day keeps its dice, blocks the step the creator declared impossible, and rejects the effects she withdrew; any other day is untouched.
 - `day_fact_sheet_refs.py` — G1 check for TICKET-0093 (BRIEF-0093-A) — cast NPCs are named on the fact sheet (J3a).
 - `day_feasibility.py` — Structural gate for the feasibility veto (TICKET-0075, BRIEF-0075-g, decision Y1).
 - `day_mention_choice_store.py` — G1 check for TICKET-0094 (BRIEF-0094-A) — the H2 choice record (C-01, C-02): `write_day_mention_choices` validates every record before it builds one row, and the database agrees with the writer.

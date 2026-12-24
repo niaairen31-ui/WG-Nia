@@ -36,6 +36,7 @@ from ... import day_plan_select, day_plans, day_rewrite, quest_reads
 from ...day_appearance import with_appearances
 from ...day_choice import choose
 from ...day_concordance import AmbiguousMention, ConcordanceResult, concord, emit_germs
+from ...day_directives import DayDirectives
 from ...day_extract import extract_factions, extract_persons, extract_places
 from ...day_mutations import emit_mutations
 # `rewrite` here is day_narration's late-delta prose rewrite -- unrelated to
@@ -808,7 +809,7 @@ def _finalize_resolution(
     return _resolve_response(fact_sheet, prose, is_replay)
 
 
-def resolve_day(batch_id: str, db: Session) -> dict:
+def resolve_day(batch_id: str, db: Session, directives: Optional[DayDirectives] = None) -> dict:
     """Run by the day worker (`cockpit/day_runner.py`), never by a request
     (TICKET-0128, K1, S1). Resolve the budgeted portion of a declared day (TICKET-0075,
     BRIEF-0075-d, resolution+narration; BRIEF-0075-e, mutation emission —
@@ -852,7 +853,7 @@ def resolve_day(batch_id: str, db: Session) -> dict:
     # steps`'s own `budget_cut` untouched.
     feasibility_entry = read_latest_feasibility(pass_play)
     veto_retained = feasibility_entry.get("veto_retained") if feasibility_entry else None
-    outcomes = resolve_steps(agenda, character, db, veto_retained=veto_retained)
+    outcomes = resolve_steps(agenda, character, db, veto_retained=veto_retained, directives=directives)
 
     concordance_result = _read_day_rewrite_concordance(pass_play, world_id, db)
     fact_sheet = with_appearances(db, freeze_facts(outcomes, concordance_result, batch, character, db), character.id)
