@@ -49,10 +49,13 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, inspect
 from sqlmodel import Session, SQLModel, select
 
+from .. import db as _dbmod
 from .. import schema_reconcile
 from ..db import engine
+from ..journal_db import ensure_journal, open_journal
 from ..models import LinkBatch, LinkBatchRow, NpcBatch, NpcBatchRow, SchemaMeta
 from ..schema_version import EXPECTED_STATIC_SCHEMA_VERSION
+from ..writes.journal import sweep_interrupted
 from . import crud as _crud
 from .day_runner import interrupt_stale_days, start_day_runner
 from .origin_guard import origin_guard
@@ -295,6 +298,18 @@ def _check_frontend_build_on_startup() -> None:
             "`npm run build` in frontend/ (the output is committed; an "
             "empty tree means a bad checkout, not a missing build step)."
         )
+
+
+@app.on_event("startup")
+def _sweep_desk_on_startup() -> None:
+    """TICKET-0133 (J1): in the sandbox, the journal exists and what a
+    stopped server left half done is answerable again."""
+    if not _dbmod.IS_SANDBOX:
+        return
+    ensure_journal()
+    with open_journal() as jdb:
+        sweep_interrupted(jdb)
+        jdb.commit()
 
 
 @app.on_event("startup")

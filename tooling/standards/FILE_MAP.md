@@ -206,6 +206,7 @@
 - `geometry.py` — Pure collision geometry for the spatial workstream (TICKET-0030, BRIEF-0030-a).
 - `holdings.py` — Who holds how many of an item (TICKET-0109, BRIEF-0109-A, A1).
 - `interpreter_events.py` — The condition interpreter's `event` leaves (TICKET-0114, BRIEF-0114-F; decision R1 of the conditions series).
+- `journal_db.py` — The desk journal's engine: one SQLite file beside the sandbox, opened by the sandbox and by prod, never the world's database (TICKET-0133, J1, R2).
 - `knowledge_resolve.py` — Scoped default knowledge-level resolution (TICKET-0082, BRIEF-0082-c, G2a), dated by contact (TICKET-0105, BRIEF-0105-D, B5).
 - `ledger.py` — Read helpers for the `ledger` table (BRIEF-18).
 - `link_author.py` — NPC link agent — roster resolution, pair-pass orchestration, coherence pass, and journal substrate (TICKET-0036, BRIEF-0036-a/b/c).
@@ -379,6 +380,7 @@
 - `canon_skill.py` — Canon SQLModel table classes — skill domain, extracted from ``canon.py`` (TICKET-0126, BRIEF-0126-A) to keep each stratum module under the `module_budget.py` line cap.
 - `config.py` — Conversation-window curated config (TICKET-0050, BRIEF-0050-a); `AgendaStep` (TICKET-0075, BRIEF-0075-b); `condition` and `condition_node` (TICKET-0111, BRIEF-0111-C), which replaced `agenda_step_requirement`.
 - `ephemeral.py` — Ephemeral SQLModel table classes — session/scene-lifetime tables (TICKET-0028, BRIEF-0028-c — package split of the former flat ``models.py``, by schema stratum).
+- `journal.py` — The desk journal's tables (TICKET-0133, J1): comments, the decisions they took, the proposals they gave and the « Suivi » cards -- in a file of their own beside the sandbox, never in the world's database.
 - `observation.py` — Observation SQLModel table classes (TICKET-0051, schema v1.90).
 - `pc_drafts.py` — A player's character draft (schema v2.32, TICKET-0126, BRIEF-0126-B, B1) -- non-canon, pending: nothing here reaches canon before the creator approves it (TICKET-0129).
 - `pipeline.py` — Pipeline-internal SQLModel table classes — prompt/pipeline/approval machinery (TICKET-0028, BRIEF-0028-c — package split of the former flat ``models.py``, by schema stratum).
@@ -407,6 +409,7 @@
 - `facts.py` — `fact`/`fact_participant`/`fact_default` canon-write chokepoint (TICKET-0082, BRIEF-0082-b; `fact_default` added at BRIEF-0082-c).
 - `goals_agendas.py` — `npc_goal`/`goal_prerequisite`/`agenda`/`agenda_step`/`goal_agenda_link` canon-write chokepoints (TICKET-0028, BRIEF-0028-b — decomposed from `writes.py`).
 - `items.py` — `item_holding`: the one writer (TICKET-0109, BRIEF-0109-A, A1).
+- `journal.py` — The writers of the desk journal (TICKET-0133, J1): every row of `models/journal.py` is written here, and nowhere else.
 - `knowledge.py` — `knowledge` canon-write chokepoint (TICKET-0028, BRIEF-0028-b — decomposed from `writes.py`).
 - `lore_entries.py` — The lore source record's writer (TICKET-0098, BRIEF-0098-B/-C, C-04).
 - `lore_usage.py` — The Lore shell's usage journal writer (TICKET-0103, BRIEF-0103-A, C-01).
@@ -489,6 +492,7 @@
 - `debts.py` — G1 check for TICKET-0110 -- debts and services.
 - `decisions_index.py` — Regenerate-and-diff gate: the committed DECISIONS_INDEX.md must equal a fresh regeneration from ARCHITECTURE_DECISIONS.md, and every header added since the grandfathered baseline must match the strict header pattern.
 - `desk_decisions.py` — G1 check for TICKET-0133 (BRIEF-0133-A) -- the desk's closed list, its questions and its decision client hold together, and the bench asks the same questions with nothing but Ollama.
+- `desk_journal.py` — G1 check for TICKET-0133 (BRIEF-0133-B) -- the desk journal is a file of its own that survives « Recopier », with its own schema, version and writers (INV-73).
 - `door_coverage.py` — G1 check for TICKET-0039 (BRIEF-0039-e) — door coverage invariant.
 - `door_distinct_points.py` — L1 check for TICKET-0040 (BRIEF-0040-e) — door distinct-point invariant.
 - `door_terminal.py` — G1 check: door terminality + orchestration-only guards (TICKET-0034, BRIEF-0034-b).
