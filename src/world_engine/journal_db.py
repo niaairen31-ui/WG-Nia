@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from sqlalchemy import event
+from sqlalchemy import event, inspect
 from sqlalchemy.engine import Engine, make_url
 from sqlmodel import Session, create_engine
 
@@ -31,6 +31,9 @@ _ENGINES: dict[Path, Engine] = {}
 
 class JournalVersionError(RuntimeError):
     """The journal on disk is not at `JOURNAL_SCHEMA_VERSION`."""
+
+
+MIGRATE = "Arrête les deux cockpits, puis lance : python scripts/migrate_journal_j2.py"
 
 
 def journal_path() -> Path:
@@ -61,9 +64,19 @@ def _engine() -> Engine:
     return _ENGINES[path]
 
 
+def _check_version(meta: JournalMeta | None) -> None:
+    if meta is not None and meta.version != JOURNAL_SCHEMA_VERSION:
+        raise JournalVersionError(
+            f"Le journal du guichet est en version {meta.version}, le code attend {JOURNAL_SCHEMA_VERSION}. {MIGRATE}")
+
+
 def ensure_journal() -> None:
-    """Create the file and its tables if absent, then check its version."""
+    """Create the file and its tables if absent, then check its version. A
+    file at another version is refused before any table is made in it."""
     journal_path().parent.mkdir(parents=True, exist_ok=True)
+    if inspect(_engine()).has_table(JournalMeta.__tablename__):
+        with Session(_engine()) as jdb:
+            _check_version(jdb.get(JournalMeta, 1))
     JOURNAL_METADATA.create_all(_engine())
     with Session(_engine()) as jdb:
         meta = jdb.get(JournalMeta, 1)
@@ -71,9 +84,7 @@ def ensure_journal() -> None:
             meta = JournalMeta(id=1, version=JOURNAL_SCHEMA_VERSION)
             jdb.add(meta)
             jdb.commit()
-        if meta.version != JOURNAL_SCHEMA_VERSION:
-            raise JournalVersionError(
-                f"Le journal du guichet est en version {meta.version}, le code attend {JOURNAL_SCHEMA_VERSION}.")
+        _check_version(meta)
 
 
 @contextmanager

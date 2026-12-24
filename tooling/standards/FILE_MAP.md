@@ -49,6 +49,7 @@
 - `export_lore_usage.py` — Export the Lore shell's usage journal as JSON Lines (TICKET-0103, BRIEF-0103-E, decision E1).
 - `init_db.py` — Initialize the World Engine database.
 - `measure_conversation_window.py` — Replay measurement for TICKET-0050 (BRIEF-0050-e) — where does NPC dialogue repetition reappear across `verbatim_turns` (K) and `word_budget`, and does a larger `repeat_last_n` help independently of K/budget?
+- `migrate_journal_j2.py` — Migrate the desk journal from j1 to j2 (TICKET-0134, BRIEF-0134-B).
 - `migrate_v1_16_knowledge_history.py` — Migrate the live database to schema v1.16 — `knowledge.change_history`.
 - `migrate_v1_21_window_analysis.py` — Migrate the live database to schema v1.21 — `conversation.last_analyzed_turn`.
 - `migrate_v1_24.py` — Migration v1.24 — add scene_state to conversation.
@@ -391,7 +392,7 @@
 - `canon_skill.py` — Canon SQLModel table classes — skill domain, extracted from ``canon.py`` (TICKET-0126, BRIEF-0126-A) to keep each stratum module under the `module_budget.py` line cap.
 - `config.py` — Conversation-window curated config (TICKET-0050, BRIEF-0050-a); `AgendaStep` (TICKET-0075, BRIEF-0075-b); `condition` and `condition_node` (TICKET-0111, BRIEF-0111-C), which replaced `agenda_step_requirement`.
 - `ephemeral.py` — Ephemeral SQLModel table classes — session/scene-lifetime tables (TICKET-0028, BRIEF-0028-c — package split of the former flat ``models.py``, by schema stratum).
-- `journal.py` — The desk journal's tables (TICKET-0133, J1): comments, the decisions they took, the proposals they gave and the « Suivi » cards -- in a file of their own beside the sandbox, never in the world's database.
+- `journal.py` — The desk journal's tables (TICKET-0133, J1; TICKET-0134): comments, the decisions they took, the proposals they gave, the « Suivi » cards, a day's versions and the effects she withdrew -- in a file of their own beside the sandbox, never in the world's database.
 - `observation.py` — Observation SQLModel table classes (TICKET-0051, schema v1.90).
 - `pc_drafts.py` — A player's character draft (schema v2.32, TICKET-0126, BRIEF-0126-B, B1) -- non-canon, pending: nothing here reaches canon before the creator approves it (TICKET-0129).
 - `pipeline.py` — Pipeline-internal SQLModel table classes — prompt/pipeline/approval machinery (TICKET-0028, BRIEF-0028-c — package split of the former flat ``models.py``, by schema stratum).

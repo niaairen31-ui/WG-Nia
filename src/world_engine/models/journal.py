@@ -1,4 +1,4 @@
-"""The desk journal's tables (TICKET-0133, J1): comments, the decisions they took, the proposals they gave and the « Suivi » cards -- in a file of their own beside the sandbox, never in the world's database.
+"""The desk journal's tables (TICKET-0133, J1; TICKET-0134): comments, the decisions they took, the proposals they gave, the « Suivi » cards, a day's versions and the effects she withdrew -- in a file of their own beside the sandbox, never in the world's database.
 
 Their metadata is `JOURNAL_METADATA`, not `SQLModel.metadata`: no boot
 guard, cascade or `create_all` of the world's database sees them, and
@@ -19,15 +19,16 @@ from sqlmodel import Field, SQLModel
 
 from .canon import _created_ts, _uuid
 
-JOURNAL_SCHEMA_VERSION = "j1"
+JOURNAL_SCHEMA_VERSION = "j2"
 JOURNAL_METADATA = MetaData()
 
 COMMENT_STATUSES: tuple[str, ...] = ("thinking", "question", "ready", "failed")
 DECIDED_BY: tuple[str, ...] = ("modele", "nia")
 PROPOSAL_KINDS: tuple[str, ...] = (
     "passage", "fait_modifier", "fait_ajouter", "fait_retirer", "renommer", "relation",
-    "personnage_creer", "personnage_rattacher",
+    "personnage_creer", "personnage_rattacher", "action_impossible",
 )
+RUN_MODES: tuple[str, ...] = ("initiale", "garder", "refaire")
 PROPOSAL_STATUSES: tuple[str, ...] = ("proposed", "applying", "accepted", "refused")
 CARD_NATURES: tuple[str, ...] = ("nouvelle_sorte", "regle_manquante")
 CARD_STATUSES: tuple[str, ...] = ("ouverte", "acceptee", "refusee")
@@ -64,6 +65,7 @@ class DeskComment(JournalBase, table=True):
     character_ref: str
     character_name: str
     batch_ref: str
+    generation: int = Field(default=1, sa_column_kwargs={"server_default": text("1")})  # the version commented
     day_number: int
     passage_number: Optional[int] = None   # NULL: the whole day
     passage_text: Optional[str] = None     # as she read it, corrections included
@@ -116,7 +118,7 @@ class DeskProposal(JournalBase, table=True):
     __table_args__ = (
         CheckConstraint(
             "kind IN ('passage','fait_modifier','fait_ajouter','fait_retirer','renommer','relation',"
-            "'personnage_creer','personnage_rattacher')", name="ck_desk_proposal_kind"),
+            "'personnage_creer','personnage_rattacher','action_impossible')", name="ck_desk_proposal_kind"),
         CheckConstraint("status IN ('proposed','applying','accepted','refused')", name="ck_desk_proposal_status"),
         Index("idx_desk_proposal_batch", "batch_ref", "created_at"),
     )
@@ -125,6 +127,8 @@ class DeskProposal(JournalBase, table=True):
     comment_id: Optional[str] = Field(default=None, foreign_key="desk_comment.id")  # NULL: from a day's germ
     world_ref: str
     batch_ref: str
+    generation: int = Field(default=1, sa_column_kwargs={"server_default": text("1")})
+    replay_of: Optional[str] = Field(default=None, foreign_key="desk_proposal.id")  # the one this replay carried over
     kind: str
     title: str
     before_text: Optional[str] = None
@@ -164,3 +168,41 @@ class DeskCard(JournalBase, table=True):
     ticket_text: Optional[str] = None
     created_at: datetime = _created_ts()
     decided_at: Optional[datetime] = None
+
+
+class DeskRun(JournalBase, table=True):
+    """One version of a day (TICKET-0134). A day never replayed has none and
+    reads as generation 1; the first replay writes that one, then its own."""
+
+    __tablename__ = "desk_run"
+    __table_args__ = (
+        CheckConstraint("mode IN ('initiale','garder','refaire')", name="ck_desk_run_mode"),
+        Index("idx_desk_run_generation", "batch_ref", "generation", unique=True),
+    )
+
+    id: str = Field(default_factory=_uuid, primary_key=True)
+    world_ref: str
+    batch_ref: str
+    generation: int
+    mode: str
+    narrative: Optional[str] = None  # as she read it, corrections included; NULL while it is the current one
+    directives: Any = Field(sa_column=Column(JSON, nullable=False))  # what the resolution obeys; never displayed
+    created_at: datetime = _created_ts()
+
+
+class DeskRemoval(JournalBase, table=True):
+    """One effect of the day the creator withdrew: the replay rejects it."""
+
+    __tablename__ = "desk_removal"
+    __table_args__ = (Index("idx_desk_removal_batch", "batch_ref", "generation"),)
+
+    id: str = Field(default_factory=_uuid, primary_key=True)
+    batch_ref: str
+    generation: int
+    replay_of: Optional[str] = Field(default=None, foreign_key="desk_removal.id")
+    mutation_ref: str
+    mutation_type: str
+    label: str
+    detail: Optional[str] = None
+    payload: Any = Field(sa_column=Column(JSON, nullable=False))  # what recognises it again; never displayed
+    created_at: datetime = _created_ts()

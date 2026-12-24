@@ -130,6 +130,10 @@ JSON_COLUMN_ALLOWLIST = {
     # TICKET-0133 (BRIEF-0133-B): what « Accepter » runs for a desk proposal;
     # the page shows its title and its before/after texts, never this column.
     "DeskProposal.payload",
+    # TICKET-0134: what the resolution obeys, and what recognises a withdrawn
+    # effect; read by code alone, never by a page.
+    "DeskRun.directives",
+    "DeskRemoval.payload",
 }
 
 
