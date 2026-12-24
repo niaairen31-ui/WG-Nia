@@ -3,7 +3,7 @@ id: TICKET-0136
 slug: player-shell-scroll
 title: The player shell scrolls -- the character creation can be reached and submitted
 type: bug
-status: exec
+status: live-gate
 created: 2026-12-23
 model_lane: { intake: opus, recon: opus, exec: sonnet, verify: sonnet }
 danger_class: []
