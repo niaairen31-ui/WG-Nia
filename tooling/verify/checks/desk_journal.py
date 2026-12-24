@@ -13,8 +13,7 @@ DJ3 -- the file. `journal_exists` False then True after `ensure_journal`, run
 DJ4 -- it survives. `copy_prod_into_sandbox` into the journal's directory
    leaves every row and the file's path untouched.
 DJ5 -- the vocabularies: each CHECK's literals equal its tuple;
-   `PROPOSAL_KINDS` is `DESK_KINDS`' keys, then `action_impossible` until
-   the desk offers it (BRIEF-0134-D); `desk-journal-schema.md` names
+   `PROPOSAL_KINDS` equals `DESK_KINDS`' keys; `desk-journal-schema.md` names
    `JOURNAL_SCHEMA_VERSION` once as current, and every table and column.
 DJ6 -- one writer (AST). No file of `src/world_engine` but
    `writes/journal.py` and `journal_db.py` constructs a journal model.
@@ -168,8 +167,7 @@ def rule_dj5() -> None:
     from world_engine.desk_kinds import DESK_KINDS
     from world_engine.models import journal as m
 
-    if tuple(k for k in m.PROPOSAL_KINDS if k != "action_impossible") != \
-            tuple(k.key for k in DESK_KINDS if k.key != "action_impossible"):
+    if m.PROPOSAL_KINDS != tuple(k.key for k in DESK_KINDS):
         fail("DJ5: PROPOSAL_KINDS is not the closed list")
     want = {"ck_desk_comment_status": m.COMMENT_STATUSES, "ck_desk_decision_by": m.DECIDED_BY,
             "ck_desk_proposal_kind": m.PROPOSAL_KINDS, "ck_desk_proposal_status": m.PROPOSAL_STATUSES,

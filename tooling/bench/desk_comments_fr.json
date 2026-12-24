@@ -15,7 +15,7 @@
   "cas": [
     {"id": "c01", "passage": "1", "commentaire": "Sa cape est rouge, pas bleue.", "sorte": "fait_modifier", "recit": "oui", "cible": "Ailin", "fait": "Tenue : Une cape bleue et des gants tachés."},
     {"id": "c02", "passage": "1", "commentaire": "Je veux plus de détails sur l'atelier, les odeurs, la chaleur", "sorte": "passage", "recit": null, "cible": null, "fait": null},
-    {"id": "c03", "passage": "3", "commentaire": "Il aurait jamais dû être capable de soulever ce rocher, c'est impossible à son niveau", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
+    {"id": "c03", "passage": "3", "commentaire": "Il aurait jamais dû être capable de soulever ce rocher, c'est impossible à son niveau", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null},
     {"id": "c04", "passage": "2", "commentaire": "Le garde mérite une vraie fiche, je veux le revoir", "sorte": "personnage_creer", "recit": "non", "cible": null, "fait": null},
     {"id": "c05", "passage": "2", "commentaire": "Le garde c'est Bram en fait", "sorte": "personnage_rattacher", "recit": "oui", "cible": null, "fait": null},
     {"id": "c06", "passage": "3", "commentaire": "trop méchant, adoucis le dialogue de Doran", "sorte": "passage", "recit": null, "cible": null, "fait": null},
@@ -44,6 +44,8 @@
     {"id": "c29", "passage": "3", "commentaire": "Ailin et Doran se détestent, ça devrait paraître", "sorte": "relation", "recit": "non", "cible": "Ailin", "fait": null},
     {"id": "c30", "passage": "2", "commentaire": "Je veux une quête pour récupérer les herbes refusées", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
     {"id": "c31", "passage": "2", "commentaire": "Le garde au portail, c'est le même que celui du terrain d'entraînement, Bram", "sorte": "personnage_rattacher", "recit": "oui", "cible": null, "fait": null},
-    {"id": "c32", "passage": "3", "commentaire": "Annule la perte, elle aurait pas dû perdre ce combat", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null}
+    {"id": "c32", "passage": "3", "commentaire": "Annule la perte, elle aurait pas dû perdre ce combat", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
+    {"id": "c33", "passage": "1", "commentaire": "Ça marche pas, les racines de lune ça se broie seulement la nuit, elle a pas pu faire ça le matin", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null},
+    {"id": "c34", "passage": "2", "commentaire": "Elle a pas le droit d'entrer à l'intendance avec son rang, ça aurait dû être refusé", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null}
   ]
 }

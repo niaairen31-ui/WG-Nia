@@ -121,3 +121,28 @@ DEMANDE DE LA CRÉATRICE : {comment}
 PASSAGE COMMENTÉ :
 {passage}
 """
+
+DESK_RULE_SYSTEM_PROMPT = """\
+Dans un jeu de rôle, la créatrice du monde lit le récit d'une journée et dit \
+qu'une action n'aurait jamais dû être possible. Tu écris pourquoi, et la règle \
+qui aurait dû l'empêcher. Écris en français simple, sans jargon.
+
+- "raison" : ce qui empêche le personnage, en une courte proposition qui \
+complète « il n'a pas pu l'entreprendre : ... ». Dis seulement ce que le \
+commentaire dit ou implique.
+- "compris" : ce que la créatrice veut, en une ou deux phrases.
+- "regle" : la règle générale qui manque à l'outil, en quelques mots \
+commençant par un verbe, assez large pour resservir à d'autres personnages.
+
+Réponds UNIQUEMENT avec un objet JSON valide sur une seule ligne :
+{"raison":"...","compris":"...","regle":"..."}\
+"""
+
+DESK_RULE_USER_TEMPLATE = """\
+COMMENTAIRE DE LA CRÉATRICE : {comment}
+
+L'ACTION : {action}
+
+LE PASSAGE QUI LA RACONTE :
+{passage}
+"""

@@ -7,7 +7,8 @@ DP1 -- the door. `APPLIERS`' keys equal the closed list; `accept`'s first
    function naming `APPLIERS`, and only `routes/desk.py` calls `accept(`
    (AST). Outside the sandbox every route of `routes/desk.py` answers 403.
 DP2 -- every kind applied, read back from the world: a passage changes the
-   day's corrected text and no table; a fact changed keeps its id, with
+   day's corrected text and no table; an impossible action changes no table
+   (the replay reads it); a fact changed keeps its id, with
    « correction » in its history; a fact added with its facet's scope, one
    added to the world with a `world` default; a fact removed; a rename that
    keeps `internal_name`, `is_public` and the place; a relation created,
@@ -131,6 +132,9 @@ def rule_dp2(engine, desk, ids) -> None:
     desk.apply("mieux", ["passage", {"texte": "Ailin attend, trempée."}])
     if da._snapshot(engine) != before or desk.day()["corrected_text"] != f"[RÉUSSITE] Ailin attend, trempée.\n\n{da.P2}":
         fail(f"DP2: a passage gives {desk.day()['corrected_text']!r}")
+    desk.apply("impossible", ["action_impossible", dict(da.RULE)], 2)
+    if da._snapshot(engine) != before:
+        fail("DP2: accepting an impossible action changed the world")
 
     desk.apply("rouge", ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "non"])
     fact = _rows(engine, Fact, Fact.id == ids["cape"])[0]
@@ -283,7 +287,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_apply -- DP1-DP5: one door, the sandbox only; eight kinds applied and read back; refusals write nothing")
+    print("PASS: desk_apply -- DP1-DP5: one door, the sandbox only; nine kinds applied and read back; refusals write nothing")
 
 
 if __name__ == "__main__":

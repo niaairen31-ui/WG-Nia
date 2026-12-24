@@ -12,6 +12,8 @@ from typing import Optional
 from sqlmodel import Session, select
 
 from .atelier_reads import passages
+from .day_narration import BAND_MARKERS
+from .day_resolve import BLOCKED_BAND
 from .desk_questions import MAX_CANDIDATES, Candidate
 from .desk_reads import corrected_passages
 from .facet_reads import facts_of
@@ -36,6 +38,22 @@ class DeskDay:
     entity_ids: tuple[str, ...]          # the day's fact sheet: persons, then places
     germs: tuple[tuple[str, str], ...]   # (mutation id, name), the open person germs
     location_id: Optional[str]           # where the character is
+    steps: tuple[str, ...] = ()          # the objectives the day walked, in order
+
+    def step_of(self, number: int) -> Optional[int]:
+        """The step (position, 0 first) a passage tells: a step's text opens
+        with its band marker and may run over several passages. None when
+        the narrative has no markers."""
+        opened = sum(self._marker(p) is not None for p in self.passages[:number])
+        return opened - 1 if opened and opened <= len(self.steps) else None
+
+    def is_blocked(self, position: int) -> bool:
+        markers = [m for m in map(self._marker, self.passages) if m is not None]
+        return markers[position] == BAND_MARKERS[BLOCKED_BAND]
+
+    @staticmethod
+    def _marker(passage: str) -> Optional[str]:
+        return next((m for m in BAND_MARKERS.values() if passage.startswith(m)), None)
 
     def passage(self, number: Optional[int]) -> Optional[str]:
         return self.passages[number - 1] if number is not None and 1 <= number <= len(self.passages) else None
@@ -76,6 +94,7 @@ def desk_day(db: Session, jdb: Session, pass_play: PassPlay) -> DeskDay:
         entity_ids=tuple(dict.fromkeys(refs)),
         germs=tuple((m.id, germ_name(m)) for m in open_germs(db, pass_play.id)),
         location_id=character.current_location_id,
+        steps=tuple(s["objective"] for s in sheet.get("steps", [])),
     )
 
 

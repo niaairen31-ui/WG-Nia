@@ -64,7 +64,7 @@ def comment_dict(jdb: Session, comment: DeskComment) -> dict:
     waiting = next((d for d in decisions if d.key is None), None)
     proposals = jdb.exec(select(DeskProposal).where(DeskProposal.comment_id == comment.id)
                          .order_by(DeskProposal.created_at, DeskProposal.id)).all()
-    carded = jdb.exec(select(DeskCard.id).where(DeskCard.comment_id == comment.id)).first()
+    carded = jdb.exec(select(DeskCard.nature).where(DeskCard.comment_id == comment.id)).first()
     return {
         "id": comment.id, "passage_number": comment.passage_number, "body": comment.body, "status": comment.status,
         "error": comment.error,
@@ -72,7 +72,7 @@ def comment_dict(jdb: Session, comment: DeskComment) -> dict:
                        for d in decisions if d.key is not None and d.label],
         "question": _question_dict(jdb, waiting) if waiting is not None else None,
         "proposals": [proposal_dict(p) for p in proposals],
-        "sent_to_suivi": carded is not None,
+        "sent_to_suivi": carded is not None, "card_nature": carded,
     }
 
 
