@@ -1,0 +1,47 @@
+{
+  "ticket": "TICKET-0133-atelier-desk",
+  "when": "2026-12-24T02:26:33.879438+00:00",
+  "green": true,
+  "checks": [
+    {
+      "check": "desk_decisions.py",
+      "status": "PASS",
+      "msg": "PASS: desk_decisions -- DD1-DD4: the closed list, its questions, both decision engines, and the bench"
+    },
+    {
+      "check": "desk_journal.py",
+      "status": "PASS",
+      "msg": "PASS: desk_journal -- DJ1-DJ7: the journal's own file, metadata, version and writers; it survives a copy"
+    },
+    {
+      "check": "desk_agent.py",
+      "status": "PASS",
+      "msg": "PASS: desk_agent -- DA1-DA6: eight kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched"
+    },
+    {
+      "check": "desk_apply.py",
+      "status": "PASS",
+      "msg": "PASS: desk_apply -- DP1-DP5: one door, the sandbox only; eight kinds applied and read back; refusals write nothing"
+    },
+    {
+      "check": "day_appearance.py",
+      "status": "PASS",
+      "msg": "PASS: day_appearance -- AP1-AP4: the narrator reads the outfit and looks the character knows, no more"
+    },
+    {
+      "check": "desk_ui.py",
+      "status": "PASS",
+      "msg": "PASS: desk_ui -- DU1-DU5: the desk under the day, its thread, its people and its list, built"
+    },
+    {
+      "check": "desk_cards.py",
+      "status": "PASS",
+      "msg": "PASS: desk_cards -- DC1-DC4: the cards, their answer from prod too, the text to paste, the page"
+    },
+    {
+      "check": "corpus_gate.py",
+      "status": "PASS",
+      "msg": "PASS: corpus_gate \u2014 218 check(s) discovered, 218 executed, 218 passed"
+    }
+  ]
+}
