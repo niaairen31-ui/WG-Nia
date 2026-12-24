@@ -21204,6 +21204,48 @@ player bundle only; `shared.css` and the cockpit are untouched. Rejected:
 relaxing `html, body` in `shared.css` (the cockpit's panels depend on it).
 Gate: `player_shell.py` PSH7.
 
+## TICKET-0134 -- replaying a day (BRIEF-0134-a, BRIEF-0134-b, BRIEF-0134-c, BRIEF-0134-d, BRIEF-0134-e, BRIEF-0134-f, no schema change)
+
+In the sandbox, a day not yet published can be run again from before it,
+with what Nia corrected.
+
+H1 -- `day_snapshot` copies the whole database before each of the day's two
+stages, through SQLite's backup API, and puts it back the same way with the
+engine open. A snapshot is the whole sandbox: E1 refuses the way back when
+another day moved since, and the page says that what was changed by hand is
+lost. **INV-75.** Held in `.claude/rules/day-chain.md`. Gates:
+`day_snapshot.py`, `desk_replay.py`. Rejected: D2, going back to a published
+day (it erases the following ones).
+
+A1 -- « Rejouer, mêmes dés » starts from the `resolve` snapshot: the plan is
+in it, and the dice are read from the day's fact sheet before the way back
+and lent to `resolve_physical` (`day_directives`). « Repartir de la
+déclaration » starts from the `plan` snapshot and does everything again.
+
+B1 -- a ninth kind, `action_impossible`: accepted, it changes nothing until
+the replay, which blocks the step with Nia's reason (`_append_forced_block`,
+the band a missing prerequisite already uses) and nothing after it happens.
+A `regle_manquante` card asks for the rule in « Suivi ».
+
+C1 -- `desk_replay` puts the accepted corrections back through
+`desk_apply.accept`, in order, before the day runs; the ids born of one are
+followed into the next. What no longer passes stays proposed with its
+reason. What a snapshot already holds is known by its time.
+
+F1 -- a withdrawn effect (`desk_removal`) is recognised in the replay by its
+type and payload and rejected through the creator's route before the
+auto-apply. Under the same plan and dice the payload is the same.
+
+G1 -- each replay opens a version (`desk_run`); the replaced narrative and
+its thread stay readable. The journal is at j2, by
+`scripts/migrate_journal_j2.py`.
+
+Deferred: replaying from an edited declaration (reactivation: a « Suivi »
+card asks for it); remembering an impossible action on the next days
+(reactivation: the rule of its card gets a ticket). To TICKET-0135:
+carrying the accepted corrections to prod, which can reuse `_followed` and
+the order of `accepted_corrections`.
+
 ---
 
 *Co-built with Claude, June 2026.*

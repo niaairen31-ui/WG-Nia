@@ -1,18 +1,23 @@
 <script>
   /* TICKET-0132 (L1, M1, P1). The Atelier: the one page where the creator
      reads the active player character's day in the sandbox and moves to the
-     next -- the declaration, the narrative and the desk under it (TICKET-0133: `Desk.svelte`), what
-     changed in the world (folded), what still waits for her review, and
-     « Satisfaite », which publishes the narrator's text through the day
-     worker's publish route (its C1 refusal included). Mounted like Journée:
-     always mounted from App.svelte, `active` only toggles this root's
-     visibility. The page applies nothing (INV-72 belongs to the worker). */
+     next -- the declaration, the narrative and the desk under it
+     (TICKET-0133: `Desk.svelte`), what changed in the world (folded, each
+     effect can be withdrawn there), the versions a replay replaced and
+     « Rejouer la journée » (TICKET-0134: `Versions.svelte`,
+     `Replay.svelte`), what still waits for her review, and « Satisfaite »,
+     which publishes the narrator's text through the day worker's publish
+     route (its C1 refusal included). Mounted like Journée: always mounted
+     from App.svelte, `active` only toggles this root's visibility. The page
+     applies nothing (INV-72 belongs to the worker). */
   import { onMount } from 'svelte';
   import { serverState } from '../lib/serverState.svelte.js';
   import { environmentState } from '../lib/environment.svelte.js';
   import { navigate } from '../lib/router.js';
   import Desk from './Desk.svelte';
-  import { deskState, loadDesk } from './desk.svelte.js';
+  import Replay from './Replay.svelte';
+  import Versions from './Versions.svelte';
+  import { deskState, loadDesk, putBackEffect, withdrawEffect } from './desk.svelte.js';
   import {
     atelierState, loadAtelier, viewDay, declare, satisfied, relaunch, abandon, MAX_DECLARATION_CHARS,
   } from './atelier.svelte.js';
@@ -29,6 +34,8 @@
   let deskDay = $derived(atelierState.viewed ?? atelierState.current);
   let deskId = $derived(deskDay && (deskDay.state === 'a_lire' || deskDay.state === 'publiee') ? deskDay.batch_id : null);
   let desk = $derived(deskState.day?.batch_id === deskId ? deskState.day : null);
+  let replay = $derived(desk ? deskState.replay : null);
+  let withdrawn = $derived(new Set((replay?.withdrawn ?? []).filter((w) => !w.carried).map((w) => w.mutation_id)));
   let waiting = $derived(atelierState.current ? atelierState.current.pending - atelierState.current.pending_creations : 0);
 
   $effect(() => {
@@ -83,6 +90,7 @@
             <h4>Déclaration</h4>
             <p class="atelier-declaration">{day.declared_action}</p>
             {#if desk}<Desk day={desk} />{:else if deskState.error}<div class="r-err">{deskState.error}</div>{/if}
+            {#if replay}<Versions {replay} />{/if}
             <button onclick={backToCurrent}>Revenir à la journée en cours</button>
           </div>
         {:else if !atelierState.current}
@@ -122,15 +130,25 @@
               <details class="atelier-effects">
                 <summary>Ce qui a changé dans le monde ({day.effects.length})</summary>
                 <ul class="atelier-effect-list">
-                  {#each day.effects as effect, i (i)}
-                    <li>
+                  {#each day.effects as effect (effect.id)}
+                    <li class:atelier-effect-withdrawn={withdrawn.has(effect.id)}>
                       <strong>{effect.label} — {effect.status_label}</strong>
+                      {#if withdrawn.has(effect.id)}
+                        <button class="btn-ghost" disabled={deskState.busy} onclick={() => putBackEffect(effect.id)}>Remettre</button>
+                        <span class="atelier-effect-note">Sera retiré quand tu rejoues la journée.</span>
+                      {:else if effect.removable && replay}
+                        <button class="btn-ghost" disabled={deskState.busy} onclick={() => withdrawEffect(effect.id)}>Retirer cet effet</button>
+                      {/if}
                       {#if effect.rationale}<div class="atelier-effect-rationale">{effect.rationale}</div>{/if}
                       {#if effect.note}<div class="atelier-effect-note">{effect.note}</div>{/if}
                     </li>
                   {/each}
                 </ul>
               </details>
+              {#if replay}
+                <Versions {replay} />
+                <Replay {replay} />
+              {/if}
               {#if waiting > 0}
                 <p class="atelier-pending">
                   {waiting} proposition(s) de la journée attendent ta revue.
@@ -168,6 +186,7 @@
   .atelier-effect-list { padding-left: 1.2em; }
   .atelier-effect-rationale { font-size: 12px; color: #888; }
   .atelier-effect-note { font-size: 12px; color: #c2410c; white-space: pre-wrap; }
+  .atelier-effect-withdrawn strong { text-decoration: line-through; }
   .atelier-waiting { font-style: italic; }
   .atelier-failure { color: #c2410c; }
   .atelier-pending { font-weight: 600; }

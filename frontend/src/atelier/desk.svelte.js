@@ -1,6 +1,7 @@
 /* TICKET-0133 (C1, N1, O1, P1): the desk's state -- the day's passages as
    corrected, its comments and their proposals, its people without a fiche,
-   the closed list for the page's note, and the comment being written.
+   the closed list for the page's note, the comment being written, and what
+   a replay would do (TICKET-0134: A1, F1, G1).
    Every request goes through `api` (INV-69); an error shown is
    `e.message`. Nothing is applied here: each ✓ is one route. */
 import { api } from '../creation/sheetRequest.svelte.js';
@@ -11,6 +12,7 @@ export const MAX_COMMENT_CHARS = 2000;
 
 export const deskState = $state({
   day: null,
+  replay: null,
   kinds: [],
   target: null,
   draft: '',
@@ -21,13 +23,17 @@ export const deskState = $state({
 
 export async function loadDesk(batchId) {
   try {
-    const answer = await api('/api/desk/jour/' + batchId);
+    const [answer, replay] = await Promise.all([
+      api('/api/desk/jour/' + batchId), api('/api/desk/jour/' + batchId + '/rejouer'),
+    ]);
     if (deskState.day?.batch_id !== batchId) deskState.target = null;
     deskState.day = answer;
+    deskState.replay = replay;
     if (deskState.kinds.length === 0) deskState.kinds = (await api('/api/desk/sortes')).kinds;
     deskState.error = '';
   } catch (e) {
     deskState.day = null;
+    deskState.replay = null;
     deskState.error = e.message;
   }
 }
@@ -76,3 +82,9 @@ const person = (id, verb, body) => act('jour/' + deskState.day.batch_id + '/pers
 export const draftPerson = (id) => person(id, 'creer');
 export const attachPerson = (id, entityId) => person(id, 'rattacher', { entity_id: entityId });
 export const dropPerson = (id) => person(id, 'ecarter');
+
+/** `garder`: same plan and dice; `refaire`: from the declaration. */
+export const replayDay = (mode) => act('jour/' + deskState.day.batch_id + '/rejouer', { mode });
+const effect = (id, verb) => act('jour/' + deskState.day.batch_id + '/effets/' + id + '/' + verb);
+export const withdrawEffect = (id) => effect(id, 'retirer');
+export const putBackEffect = (id) => effect(id, 'remettre');
