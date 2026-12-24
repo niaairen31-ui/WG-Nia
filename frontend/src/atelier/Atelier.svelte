@@ -1,7 +1,7 @@
 <script>
   /* TICKET-0132 (L1, M1, P1). The Atelier: the one page where the creator
      reads the active player character's day in the sandbox and moves to the
-     next -- the declaration, the narrative cut into numbered passages, what
+     next -- the declaration, the narrative and the desk under it (TICKET-0133: `Desk.svelte`), what
      changed in the world (folded), what still waits for her review, and
      « Satisfaite », which publishes the narrator's text through the day
      worker's publish route (its C1 refusal included). Mounted like Journée:
@@ -11,6 +11,8 @@
   import { serverState } from '../lib/serverState.svelte.js';
   import { environmentState } from '../lib/environment.svelte.js';
   import { navigate } from '../lib/router.js';
+  import Desk from './Desk.svelte';
+  import { deskState, loadDesk } from './desk.svelte.js';
   import {
     atelierState, loadAtelier, viewDay, declare, satisfied, relaunch, abandon, MAX_DECLARATION_CHARS,
   } from './atelier.svelte.js';
@@ -21,6 +23,16 @@
     void serverState.worldId;
     void serverState.playerId;
     if (environmentState.sandbox) loadAtelier();
+  });
+
+  // TICKET-0133: the desk follows the day on screen, once it can be read.
+  let deskDay = $derived(atelierState.viewed ?? atelierState.current);
+  let deskId = $derived(deskDay && (deskDay.state === 'a_lire' || deskDay.state === 'publiee') ? deskDay.batch_id : null);
+  let desk = $derived(deskState.day?.batch_id === deskId ? deskState.day : null);
+  let waiting = $derived(atelierState.current ? atelierState.current.pending - atelierState.current.pending_creations : 0);
+
+  $effect(() => {
+    if (deskId) loadDesk(deskId);
   });
 
   onMount(() => {
@@ -70,12 +82,7 @@
             <h3>Jour {day.day_number} <span class="atelier-day-state">{day.state_label}</span></h3>
             <h4>Déclaration</h4>
             <p class="atelier-declaration">{day.declared_action}</p>
-            {#if day.passages.length > 0}
-              <h4>Récit</h4>
-              <ol class="atelier-passages">
-                {#each day.passages as passage, i (i)}<li>{passage}</li>{/each}
-              </ol>
-            {/if}
+            {#if desk}<Desk day={desk} />{:else if deskState.error}<div class="r-err">{deskState.error}</div>{/if}
             <button onclick={backToCurrent}>Revenir à la journée en cours</button>
           </div>
         {:else if !atelierState.current}
@@ -111,10 +118,7 @@
                 <button disabled={atelierState.busy} onclick={() => abandon()}>Abandonner</button>
               </div>
             {:else if day.state === 'a_lire'}
-              <h4>Récit</h4>
-              <ol class="atelier-passages">
-                {#each day.passages as passage, i (i)}<li>{passage}</li>{/each}
-              </ol>
+              {#if desk}<Desk day={desk} />{:else if deskState.error}<div class="r-err">{deskState.error}</div>{/if}
               <details class="atelier-effects">
                 <summary>Ce qui a changé dans le monde ({day.effects.length})</summary>
                 <ul class="atelier-effect-list">
@@ -127,16 +131,21 @@
                   {/each}
                 </ul>
               </details>
-              {#if day.pending > 0}
+              {#if waiting > 0}
                 <p class="atelier-pending">
-                  {day.pending} proposition(s) attendent ta revue — dont {day.pending_creations} création(s) d'entité.
+                  {waiting} proposition(s) de la journée attendent ta revue.
                   <button onclick={() => navigate('creation', 'queue')}>Ouvrir la file</button>
+                </p>
+              {/if}
+              {#if desk?.undecided > 0}
+                <p class="atelier-undecided">
+                  {desk.undecided} correction(s) sans réponse : elles ne seront pas appliquées.
                 </p>
               {/if}
               <div class="atelier-actions">
                 <button
-                  disabled={atelierState.busy || atelierState.current.pending > 0}
-                  onclick={() => satisfied()}
+                  disabled={atelierState.busy || deskState.busy || !desk || atelierState.current.pending > 0}
+                  onclick={() => satisfied(desk.corrected_text)}
                 >Satisfaite — journée suivante</button>
               </div>
             {/if}
@@ -155,9 +164,6 @@
   .atelier-day-state { color: #888; font-size: 11px; font-weight: 400; }
   .atelier-day-body h4 { margin: 12px 0 4px; }
   .atelier-declaration { white-space: pre-wrap; max-width: 70ch; }
-  .atelier-passages { max-width: 70ch; padding-left: 2.2em; line-height: 1.5; }
-  .atelier-passages li { margin-bottom: 10px; white-space: pre-wrap; }
-  .atelier-passages li::marker { font-weight: 700; color: #c2410c; }
   .atelier-effects { margin: 12px 0; max-width: 70ch; }
   .atelier-effect-list { padding-left: 1.2em; }
   .atelier-effect-rationale { font-size: 12px; color: #888; }
@@ -165,6 +171,7 @@
   .atelier-waiting { font-style: italic; }
   .atelier-failure { color: #c2410c; }
   .atelier-pending { font-weight: 600; }
+  .atelier-undecided { color: #888; font-size: 12px; }
   .atelier-actions { display: flex; gap: 8px; margin-top: 8px; }
   .atelier-declare textarea { width: 100%; max-width: 70ch; box-sizing: border-box; }
 </style>

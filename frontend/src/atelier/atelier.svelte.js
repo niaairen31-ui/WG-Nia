@@ -78,9 +78,11 @@ export async function declare() {
   await loadAtelier();
 }
 
-export async function satisfied() {
+/** Publish the day: `text` is the corrected narrative (TICKET-0133), or
+    null for the narrator's as is. */
+export async function satisfied(text = null) {
   if (!atelierState.current) return;
-  await act(() => post('/api/day-runs/' + atelierState.current.batch_id + '/publier', { text: null }));
+  await act(() => post('/api/day-runs/' + atelierState.current.batch_id + '/publier', { text }));
   await loadAtelier();
 }
 
