@@ -1,0 +1,759 @@
+diff --git a/src/world_engine/cockpit/day_replay.py b/src/world_engine/cockpit/day_replay.py
+new file mode 100644
+index 0000000..5de4629
+--- /dev/null
++++ b/src/world_engine/cockpit/day_replay.py
+@@ -0,0 +1,70 @@
++"""What the day worker reads from the desk journal when it runs a day in the sandbox: what a replay must obey, and the effects the creator withdrew (TICKET-0134, A1, B1, F1).
++
++A day module (INV-71). `directives_of` is asked before the resolution,
++`withdraw_effects` after it and before the auto-apply (INV-72): a withdrawn
++effect the replay proposes again is rejected through the creator's own
++route, since withdrawing it was her click. A day never replayed gets
++nothing from here.
++"""
++
++from __future__ import annotations
++
++import json
++from typing import Any, Optional
++
++from sqlmodel import Session, select
++
++from ..day_directives import DayDirectives, from_json
++from ..journal_db import ensure_journal, journal_exists, open_journal
++from ..models import ProposedMutation
++from ..models.journal import DeskRemoval, DeskRun
++from ..sandbox import require_sandbox
++from ..writes.journal import current_generation
++
++WITHDRAWN_NOTE = "Retiré par toi au guichet."
++
++
++def directives_of(batch_id: str) -> Optional[DayDirectives]:
++    """What the day's current version must obey, or None."""
++    require_sandbox()
++    if not journal_exists():
++        return None
++    ensure_journal()
++    with open_journal() as jdb:
++        run = jdb.exec(select(DeskRun).where(
++            DeskRun.batch_ref == batch_id, DeskRun.generation == current_generation(jdb, batch_id))).first()
++        return from_json(run.directives) if run is not None else None
++
++
++def effect_key(mutation_type: str, payload: Any) -> str:
++    """What recognises an effect from one run of a day to the next: the same
++    plan and the same dice propose the same payload. An applied event's also
++    holds what it changed, which its proposal did not."""
++    if isinstance(payload, dict):
++        payload = {k: v for k, v in payload.items() if k != "applied_changes"}
++    return mutation_type + json.dumps(payload, sort_keys=True, ensure_ascii=False)
++
++
++def withdraw_effects(db: Session, pass_play_id: str, batch_id: str) -> int:
++    """Reject the day's proposals she withdrew on its earlier versions, one
++    proposal per withdrawal; returns how many."""
++    require_sandbox()
++    if not journal_exists():
++        return 0
++    from .routes.mutations import RejectBody, reject_mutation
++
++    ensure_journal()
++    with open_journal() as jdb:
++        rows = jdb.exec(select(DeskRemoval).where(
++            DeskRemoval.batch_ref == batch_id, DeskRemoval.generation == current_generation(jdb, batch_id))).all()
++        wanted = [effect_key(row.mutation_type, row.payload) for row in rows]
++    count = 0
++    for mutation in db.exec(select(ProposedMutation).where(
++            ProposedMutation.pass_play_id == pass_play_id, ProposedMutation.status == "proposed")
++            .order_by(ProposedMutation.proposed_at, ProposedMutation.id)).all():
++        key = effect_key(mutation.mutation_type, mutation.payload)
++        if key in wanted:
++            wanted.remove(key)
++            reject_mutation(mutation.id, RejectBody(creator_notes=WITHDRAWN_NOTE), db)
++            count += 1
++    return count
+diff --git a/src/world_engine/cockpit/day_runner.py b/src/world_engine/cockpit/day_runner.py
+index baa7aed..2e32231 100644
+--- a/src/world_engine/cockpit/day_runner.py
++++ b/src/world_engine/cockpit/day_runner.py
+@@ -96,17 +96,30 @@ def _record_failure(batch_id: str, stage: str, exc: BaseException) -> str:
+     return code
+ 
+ 
+-def _auto_apply(db: Session, pass_play_id: str) -> None:
+-    """The sandbox's auto-apply of a resolved day (INV-72); never a day failure."""
++def _auto_apply(db: Session, pass_play_id: str, batch_id: str) -> None:
++    """The sandbox's auto-apply of a resolved day (INV-72), once the effects
++    she withdrew are rejected; never a day failure."""
+     from . import day_sandbox as _sandbox
++    from .day_replay import withdraw_effects
+ 
+     try:
+         db.expire_all()
++        withdraw_effects(db, pass_play_id, batch_id)
+         _sandbox.auto_apply_day(db, pass_play_id)
+     except Exception:  # noqa: BLE001 -- the resolved day stays resolved
+         _log.exception("day_runner: auto-apply of day %s failed", pass_play_id)
+ 
+ 
++def _obeyed(batch_id: str) -> dict:
++    """In the sandbox, what a replayed day's resolution obeys (TICKET-0134)."""
++    if not _dbmod.IS_SANDBOX:
++        return {}
++    from .day_replay import directives_of
++
++    directives = directives_of(batch_id)
++    return {"directives": directives} if directives is not None else {}
++
++
+ def _snapshot(batch_id: str, stage: str) -> None:
+     """The sandbox's copy before a stage; never a day failure: without it
+     the day only cannot be replayed."""
+@@ -143,14 +156,14 @@ def run_day(batch_id: str) -> Optional[str]:
+                 if pass_play is not None and pass_play.status == "resolving":
+                     stage = "resolve"
+                     _snapshot(batch_id, stage)
+-                    _day.resolve_day(batch_id, db)
++                    _day.resolve_day(batch_id, db, **_obeyed(batch_id))
+                     resolved = True
+             except Exception as exc:  # noqa: BLE001 -- B2: every failure is written
+                 db.rollback()
+                 _log.warning("day_runner: day %s failed at %s: %s", batch_id, stage, exc)
+                 return _record_failure(batch_id, stage, exc)
+             if resolved and _dbmod.IS_SANDBOX:
+-                _auto_apply(db, pass_play.id)
++                _auto_apply(db, pass_play.id, batch_id)
+         return None
+     finally:
+         _STATE["running"] = None
+diff --git a/src/world_engine/cockpit/routes/day.py b/src/world_engine/cockpit/routes/day.py
+index a07d91b..c777997 100644
+--- a/src/world_engine/cockpit/routes/day.py
++++ b/src/world_engine/cockpit/routes/day.py
+@@ -36,6 +36,7 @@ from ... import day_plan_select, day_plans, day_rewrite, quest_reads
+ from ...day_appearance import with_appearances
+ from ...day_choice import choose
+ from ...day_concordance import AmbiguousMention, ConcordanceResult, concord, emit_germs
++from ...day_directives import DayDirectives
+ from ...day_extract import extract_factions, extract_persons, extract_places
+ from ...day_mutations import emit_mutations
+ # `rewrite` here is day_narration's late-delta prose rewrite -- unrelated to
+@@ -808,7 +809,7 @@ def _finalize_resolution(
+     return _resolve_response(fact_sheet, prose, is_replay)
+ 
+ 
+-def resolve_day(batch_id: str, db: Session) -> dict:
++def resolve_day(batch_id: str, db: Session, directives: Optional[DayDirectives] = None) -> dict:
+     """Run by the day worker (`cockpit/day_runner.py`), never by a request
+     (TICKET-0128, K1, S1). Resolve the budgeted portion of a declared day (TICKET-0075,
+     BRIEF-0075-d, resolution+narration; BRIEF-0075-e, mutation emission —
+@@ -852,7 +853,7 @@ def resolve_day(batch_id: str, db: Session) -> dict:
+     # steps`'s own `budget_cut` untouched.
+     feasibility_entry = read_latest_feasibility(pass_play)
+     veto_retained = feasibility_entry.get("veto_retained") if feasibility_entry else None
+-    outcomes = resolve_steps(agenda, character, db, veto_retained=veto_retained)
++    outcomes = resolve_steps(agenda, character, db, veto_retained=veto_retained, directives=directives)
+ 
+     concordance_result = _read_day_rewrite_concordance(pass_play, world_id, db)
+     fact_sheet = with_appearances(db, freeze_facts(outcomes, concordance_result, batch, character, db), character.id)
+diff --git a/src/world_engine/day_directives.py b/src/world_engine/day_directives.py
+new file mode 100644
+index 0000000..b39b0fa
+--- /dev/null
++++ b/src/world_engine/day_directives.py
+@@ -0,0 +1,46 @@
++"""What a replayed day must obey: the dice it keeps and the action the creator declared impossible (TICKET-0134, A1, B1).
++
++Pure: built by the replay from the day's own fact sheet, kept as JSON on
++the journal's `desk_run`, read by `day_resolve.resolve_steps`. A step is
++named by its position among the steps the day walks -- the same snapshot
++gives the same steps in the same order -- and kept dice also check its
++objective, so a roll never lands on another step.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Any, Optional
++
++Dice = tuple[int, int]
++
++
++@dataclass(frozen=True)
++class DayDirectives:
++    dice: tuple[tuple[str, Optional[Dice]], ...] = ()  # (objective, its roll) per step, in order
++    blocked: Optional[tuple[int, str]] = None          # (position, why, in French)
++
++    def dice_for(self, position: int, objective: str) -> Optional[Dice]:
++        """The roll kept for that step, or None: it rolls."""
++        if position >= len(self.dice) or self.dice[position][0] != objective:
++            return None
++        return self.dice[position][1]
++
++
++def kept_from(fact_sheet: dict, blocked: Optional[tuple[int, str]]) -> DayDirectives:
++    """The directives of a day replayed on its own plan and dice."""
++    return DayDirectives(
++        dice=tuple((s["objective"], tuple(s["dice"]) if s.get("dice") else None) for s in fact_sheet.get("steps") or []),
++        blocked=blocked)
++
++
++def as_json(directives: DayDirectives) -> dict[str, Any]:
++    return {"dice": [[objective, list(roll) if roll else None] for objective, roll in directives.dice],
++            "blocked": list(directives.blocked) if directives.blocked else None}
++
++
++def from_json(raw: dict[str, Any]) -> Optional[DayDirectives]:
++    """None when nothing constrains the day (its first run, or a new plan)."""
++    dice = tuple((objective, tuple(roll) if roll else None) for objective, roll in raw.get("dice") or [])
++    blocked = tuple(raw["blocked"]) if raw.get("blocked") else None
++    return DayDirectives(dice, blocked) if dice or blocked else None
+diff --git a/src/world_engine/day_resolve.py b/src/world_engine/day_resolve.py
+index 68a4610..3bfcf7a 100644
+--- a/src/world_engine/day_resolve.py
++++ b/src/world_engine/day_resolve.py
+@@ -70,6 +70,7 @@ from .condition_forms import Verdict as RequirementVerdict
+ from .condition_text import known_to, leaf_text
+ from .conditions import VerdictNode, known_event_facts, leaves
+ from .day_concordance import ConcordanceResult
++from .day_directives import DayDirectives
+ from .day_plan import (
+     DAY_BUDGET_SLOTS,
+     BudgetResult,
+@@ -107,6 +108,9 @@ class StepOutcome:
+     band: str
+     requirement_verdicts: tuple[RequirementVerdict, ...]
+     canon_ids: tuple[str, ...]
++    # TICKET-0134 (B1): why the creator declared this step impossible; set
++    # only on a step her replay blocks.
++    blocked_note: Optional[str] = None
+ 
+ 
+ @dataclass(frozen=True)
+@@ -220,15 +224,15 @@ def _load_evaluated_steps(
+ 
+ def _roll_included_steps(
+     ordered_steps: list[AgendaStep], included: tuple[EvaluatedStep, ...], character: Character, db: Session,
+-    inquiry_ids: frozenset[str] = frozenset(),
++    inquiry_ids: frozenset[str] = frozenset(), directives: Optional[DayDirectives] = None,
+ ) -> list[_RolledStep]:
+     """Impure: reads the player's tier and calls `resolve_physical` (the
+     ONLY randint call in the day chain, R1) for every domain-bearing
+     included step. `included` is always a prefix of `ordered_steps`
+     (`budget_cut` only ever appends then breaks), so positional zip is
+-    safe."""
++    safe. `directives` give a replayed step the roll it already had."""
+     rolled: list[_RolledStep] = []
+-    for agenda_step, evaluated in zip(ordered_steps, included):
++    for position, (agenda_step, evaluated) in enumerate(zip(ordered_steps, included)):
+         canon_ids = tuple(sorted({
+             r.target_entity_id for r in leaves(evaluated.step.prerequisite) if r.target_entity_id
+         }))
+@@ -240,7 +244,8 @@ def _roll_included_steps(
+             band = "success"
+         else:
+             player_tier = _step_player_tier(character, evaluated.step.domain, db)
+-            verdict = resolve_physical(evaluated.step.domain, player_tier, npc_tier=0)
++            kept = directives.dice_for(position, evaluated.step.objective) if directives else None
++            verdict = resolve_physical(evaluated.step.domain, player_tier, npc_tier=0, dice=kept)
+             band = verdict.band
+         rolled.append(_RolledStep(
+             agenda_step=agenda_step, evaluated=evaluated, verdict=verdict, band=band, canon_ids=canon_ids,
+@@ -406,8 +411,33 @@ def _append_blocked_step(
+     ))
+ 
+ 
++def _append_forced_block(
++    ordered_steps: list[AgendaStep], evaluated_steps: list[EvaluatedStep], outcomes: list[StepOutcome],
++    blocked: tuple[int, str],
++) -> None:
++    """Pure (TICKET-0134, B1): the step the creator declared impossible is
++    blocked with her reason, in place, when the day still reaches it -- no
++    earlier step failed nor turned into a search. It was never rolled."""
++    position, note = blocked
++    if len(outcomes) != position or (outcomes and outcomes[-1].band in ("failure", INQUIRY_BAND)):
++        return
++    evaluated = evaluated_steps[position]
++    outcomes.append(StepOutcome(
++        agenda_step_id=ordered_steps[position].id,
++        step_order=ordered_steps[position].step_order,
++        objective=evaluated.step.objective,
++        domain=evaluated.step.domain,
++        verdict=None,
++        band=BLOCKED_BAND,
++        requirement_verdicts=(),
++        canon_ids=tuple(sorted({r.target_entity_id for r in leaves(evaluated.step.prerequisite) if r.target_entity_id})),
++        blocked_note=note,
++    ))
++
++
+ def resolve_steps(
+     agenda: Agenda, character: Character, db: Session, *, veto_retained: Optional[int] = None,
++    directives: Optional[DayDirectives] = None,
+ ) -> list[StepOutcome]:
+     """Resolve the budgeted portion of `agenda`'s plan (Scope IN item 1).
+     `agenda` is the character's currently active `Agenda` — the "plan" of
+@@ -430,17 +460,27 @@ def resolve_steps(
+     veto only ever narrows the PREFIX of it that actually gets rolled,
+     identically to how it narrowed the plan at `/plan` time). `None` (no
+     feasibility entry recorded — a plan predating this brief) leaves
+-    `budget_cut`'s output untouched, byte for byte."""
++    `budget_cut`'s output untouched, byte for byte. `directives` is what a
++    replayed day obeys (TICKET-0134): the dice it keeps, the step the
++    creator declared impossible."""
+     ordered_steps, evaluated_steps = _load_evaluated_steps(agenda, character, db)
+     budget_result = budget_cut(evaluated_steps, DAY_BUDGET_SLOTS)
+     included = budget_result.included
+     if veto_retained is not None:
+         included = included[: max(0, veto_retained)]
++    blocked = directives.blocked if directives is not None else None
++    if blocked is not None and blocked[0] >= len(included):
++        blocked = None  # the day no longer reaches that step
++    if blocked is not None:
++        included = included[: blocked[0]]
+     rolled = _roll_included_steps(
+-        ordered_steps, included, character, db, inquiry_step_ids(db, agenda.id),
++        ordered_steps, included, character, db, inquiry_step_ids(db, agenda.id), directives,
+     )
+     outcomes = _truncate_on_failure(rolled)
+-    _append_blocked_step(ordered_steps, evaluated_steps, budget_result, rolled, outcomes)
++    if blocked is not None:
++        _append_forced_block(ordered_steps, evaluated_steps, outcomes, blocked)
++    else:
++        _append_blocked_step(ordered_steps, evaluated_steps, budget_result, rolled, outcomes)
+     return outcomes
+ 
+ 
+@@ -504,7 +544,7 @@ def freeze_facts(
+             dice=o.verdict.dice if o.verdict is not None else None,
+             modifier=o.verdict.modifier if o.verdict is not None else None,
+             total=o.verdict.total if o.verdict is not None else None,
+-            blocked_detail=(
++            blocked_detail=o.blocked_note or (
+                 " ; ".join(player_detail_fr(v, character.id, db) for v in o.requirement_verdicts if not v.met)
+                 if o.band == BLOCKED_BAND else None
+             ),
+diff --git a/src/world_engine/resolution.py b/src/world_engine/resolution.py
+index 8383988..5427d52 100644
+--- a/src/world_engine/resolution.py
++++ b/src/world_engine/resolution.py
+@@ -15,6 +15,7 @@ from __future__ import annotations
+ 
+ from dataclasses import dataclass
+ from random import randint
++from typing import Optional
+ 
+ 
+ @dataclass(frozen=True)
+@@ -26,12 +27,17 @@ class Verdict:
+     band: str  # "failure" | "partial" | "success"
+ 
+ 
+-def resolve_physical(domain: str, player_tier: int, npc_tier: int = 0) -> Verdict:
++def resolve_physical(
++    domain: str, player_tier: int, npc_tier: int = 0, dice: Optional[tuple[int, int]] = None,
++) -> Verdict:
+     """Roll 2d6 + (player_tier - npc_tier) and band the result.
+ 
+     Bands: <= 6 -> "failure", 7-9 -> "partial", >= 10 -> "success".
++    `dice` are an earlier roll kept by a replayed day (TICKET-0134, A1);
++    None rolls.
+     """
+-    dice = (randint(1, 6), randint(1, 6))
++    if dice is None:
++        dice = (randint(1, 6), randint(1, 6))
+     modifier = player_tier - npc_tier
+     total = sum(dice) + modifier
+ 
+diff --git a/tooling/verify/checks/day_directives.py b/tooling/verify/checks/day_directives.py
+new file mode 100644
+index 0000000..840e8bb
+--- /dev/null
++++ b/tooling/verify/checks/day_directives.py
+@@ -0,0 +1,372 @@
++"""G1 check for TICKET-0134 (BRIEF-0134-C) -- a replayed day keeps its dice, blocks the step the creator declared impossible, and rejects the effects she withdrew; any other day is untouched.
++
++DV1 -- pure: `as_json` / `from_json` give the directives back; an empty run
++   gives None; `dice_for` refuses a position out of the list and another
++   objective; `effect_key` recognises an applied event as its proposal.
++DV2 -- the dice, on a planned day of three rolled steps resolved for real
++   (the narrator is a stub): with directives kept from its fact sheet and
++   `randint` made to raise, the same dice, totals and bands come back; a
++   step whose objective is not the kept one rolls; without directives every
++   step rolls.
++DV3 -- the block: position 1 blocked gives two outcomes, the first as it
++   was, the second `blocked`, without a roll, its note the fact sheet's
++   `blocked_detail` and in what the narrator reads, and no proposal; a
++   position the day no longer reaches changes nothing, nor one after a
++   failure. The blocked step is never rolled.
++DV4 -- the worker, `run_day` on real days. In the sandbox, a second version
++   in the journal: the resolution obeys its directives, the withdrawn effect
++   is `rejected` with `WITHDRAWN_NOTE`, once for one withdrawal, the others
++   applied. A day never replayed, and any day outside the sandbox, is given
++   no `directives`. Both functions of `day_replay.py` start with
++   `require_sandbox()`.
++
++Fresh temp databases; no Ollama; `desk_replay.py` imports this fixture.
++"""
++from __future__ import annotations
++
++import ast
++import json
++import os
++import pathlib
++import sys
++import tempfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++PKG = ROOT / "src" / "world_engine"
++FAILURES: list[str] = []
++STEPS = ("Traverser le marché", "Soulever le rocher", "Rentrer chez lui")
++HEARD: list[str] = []   # what the narrator was given
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++def narrator(messages, **_kw) -> str:
++    """The day's narrator: one plain text per step of the fact sheet."""
++    text = messages[1]["content"]
++    HEARD.append(text)
++    count = sum(line.startswith("- Étape ") for line in text.splitlines())
++    return json.dumps({"etapes": [f"Brakk avance encore, version {len(HEARD)}." for _ in range(count)]})
++
++
++def fresh_engine():
++    os.environ["WORLD_ENGINE_DATABASE_URL"] = f"sqlite:///{pathlib.Path(tempfile.mkdtemp()) / 'check.db'}"
++    os.environ["WORLD_ENGINE_ENV"] = "test"
++    sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
++    from sqlmodel import SQLModel
++
++    import world_engine.models  # noqa: F401 -- registers every table
++    from world_engine import day_narration
++    from world_engine.db import engine
++
++    SQLModel.metadata.create_all(engine)
++    day_narration.ollama_client.chat = narrator
++    return engine
++
++
++def fixture(db) -> dict:
++    """World « Aestia », Brakk the player at the Marché, Odo there too, and
++    the narrator's prompt."""
++    from world_engine.cockpit import crud
++    from world_engine.models import PromptTemplate, World
++    from world_engine.writes import write_prompt_version
++    from world_engine.writes.prompts import write_prompt_variables
++
++    world = World(name="Aestia", is_active=True)
++    db.add(world)
++    db.commit()
++
++    def made(kind: str, name: str, **extension) -> str:
++        entity = crud._create_entity_core(
++            crud.EntityWriteBody(entity={"type": kind, "name": name}, extension=extension), db)
++        db.commit()
++        return entity.id
++
++    ids = {"world": world.id, "place": made("location", "Marché")}
++    ids["pc"] = made("character", "Brakk", character_type="player", current_location_id=ids["place"])
++    ids["odo"] = made("character", "Odo", character_type="npc", current_location_id=ids["place"])
++    head = PromptTemplate(id="pt-day-narration", name="n", usage="day_narration")
++    db.add(head)
++    db.flush()
++    write_prompt_variables(db, template_id=head.id, variables=["declaration", "fact_sheet"])
++    write_prompt_version(db, template_id=head.id, system_prompt="s", user_template="{declaration}\n{fact_sheet}", note="f")
++    db.commit()
++    return ids
++
++
++def declare(db, ids: dict) -> str:
++    """A submitted day of Brakk; its batch id."""
++    from world_engine.cockpit.routes.day import _get_or_open_session
++    from world_engine.writes import write_batch, write_pass_play
++
++    session = _get_or_open_session(ids["world"], db)
++    batch = write_batch(db, session_id=session.id, changed_by="creator")
++    db.add(batch)
++    db.flush()
++    db.add(write_pass_play(db, batch_id=batch.id, session_id=session.id, character_id=ids["pc"],
++                           declared_action="Je traverse le marché et je soulève le rocher."))
++    db.commit()
++    return batch.id
++
++
++def plan(batch_id: str, db) -> dict:
++    """`plan_day` without its models: three rolled steps, one unnamed person."""
++    from sqlmodel import select
++
++    from world_engine import day_plans
++    from world_engine.cockpit.day_plan_finalize import _finalize_plan
++    from world_engine.cockpit.routes.day import _write_declaration_rewrite
++    from world_engine.day_concordance import ConcordanceResult
++    from world_engine.day_plan import PlanStep
++    from world_engine.models import Character, PassPlay, ProposedMutation
++
++    play = db.exec(select(PassPlay).where(PassPlay.batch_id == batch_id)).one()
++    character = db.get(Character, play.character_id)
++    _write_declaration_rewrite(character.world_id, play, ConcordanceResult((), (), (), (), ()), db)
++    db.add(ProposedMutation(
++        world_id=character.world_id, source_type="pass_play", pass_play_id=play.id, mutation_type="entity_creation",
++        payload={"entity_type": "character", "name": "un vendeur", "concept": "c", "source_sentence": "s"},
++        status="proposed", proposed_by="local_ai"))
++    day_plans.park_active_plan(character, db)
++    return _finalize_plan(character.world_id, character, play,
++                          [PlanStep(objective=o, cost=1, domain="physical") for o in STEPS], db)
++
++
++def play_of(db, batch_id: str):
++    from sqlmodel import select
++
++    from world_engine.models import PassPlay
++
++    return db.exec(select(PassPlay).where(PassPlay.batch_id == batch_id)).one()
++
++
++def sheet_of(db, batch_id: str) -> dict:
++    from world_engine.writes.pipeline import read_latest_resolution
++
++    return (read_latest_resolution(play_of(db, batch_id)) or {}).get("fact_sheet") or {}
++
++
++def loaded(*dice: int):
++    """`randint` giving these, in order; one more call fails."""
++    left = list(dice)
++
++    def roll(_low, _high):
++        if not left:
++            raise AssertionError("a die was rolled")
++        return left.pop(0)
++
++    return roll
++
++
++def _resolve(db, batch_id: str, directives=None):
++    from world_engine.day_resolve import resolve_steps
++    from world_engine.models import Agenda, Character
++
++    play = play_of(db, batch_id)
++    return resolve_steps(db.get(Agenda, play.agenda_id), db.get(Character, play.character_id), db, directives=directives)
++
++
++def rule_dv1() -> None:
++    from world_engine.day_directives import DayDirectives, as_json, from_json, kept_from
++
++    made = kept_from({"steps": [{"objective": "a", "dice": [3, 4]}, {"objective": "b", "dice": None}]}, (1, "non"))
++    if made != DayDirectives((("a", (3, 4)), ("b", None)), (1, "non")) or from_json(json.loads(json.dumps(as_json(made)))) != made:
++        fail(f"DV1: {made} does not survive its JSON")
++    if from_json({}) is not None or from_json(as_json(DayDirectives())) is not None:
++        fail("DV1: an empty run constrains the day")
++    if (made.dice_for(0, "a"), made.dice_for(0, "z"), made.dice_for(1, "b"), made.dice_for(9, "a")) != ((3, 4), None, None, None):
++        fail("DV1: dice_for lends a roll to another step")
++    from world_engine.cockpit.day_replay import effect_key
++
++    if effect_key("event_creation", {"b": 1, "a": 2, "applied_changes": [3]}) != effect_key("event_creation", {"a": 2, "b": 1}) \
++            or effect_key("event_creation", {"a": 1}) == effect_key("event_creation", {"a": 2}):
++        fail("DV1: an applied effect is not recognised as its proposal")
++
++
++def rule_dv2(db, ids) -> None:
++    from world_engine import resolution
++    from world_engine.cockpit.routes.day import resolve_day
++    from world_engine.day_directives import DayDirectives, kept_from
++
++    saved = resolution.randint
++    batch = ids["one"] = declare(db, ids)
++    try:
++        plan(batch, db)
++        resolution.randint = loaded(5, 5, 4, 4, 6, 6)
++        resolve_day(batch, db)
++        sheet = ids["sheet"] = sheet_of(db, batch)
++        rolls = [(s["objective"], s["dice"], s["band"]) for s in sheet["steps"]]
++        if rolls != [(STEPS[0], [5, 5], "success"), (STEPS[1], [4, 4], "partial"), (STEPS[2], [6, 6], "success")]:
++            fail(f"DV2: the fixture day rolled {rolls}")
++        resolution.randint = loaded()
++        again = _resolve(db, batch, kept_from(sheet, None))
++        if [(o.objective, list(o.verdict.dice), o.band) for o in again] != rolls:
++            fail(f"DV2: the kept dice gave {[(o.objective, o.verdict, o.band) for o in again]}")
++        resolution.randint = loaded(1, 1)
++        other = DayDirectives((("autre", (6, 6)), *kept_from(sheet, None).dice[1:]))
++        if [o.band for o in _resolve(db, batch, other)] != ["failure"]:
++            fail("DV2: another step's dice were used")
++        resolution.randint = loaded(6, 6, 6, 6, 6, 6)
++        if [o.verdict.dice for o in _resolve(db, batch)] != [(6, 6)] * 3:
++            fail("DV2: a day without directives does not roll")
++    finally:
++        resolution.randint = saved
++
++
++def rule_dv3(db, ids) -> None:
++    from world_engine import resolution
++    from world_engine.day_concordance import ConcordanceResult
++    from world_engine.day_directives import DayDirectives, kept_from
++    from world_engine.day_mutations import emit_mutations
++    from world_engine.day_narration import _render_fact_sheet
++    from world_engine.day_resolve import freeze_facts
++    from world_engine.models import Batch, Character
++
++    saved, resolution.randint = resolution.randint, loaded()
++    try:
++        outcomes = _resolve(db, ids["one"], kept_from(ids["sheet"], (1, "ce rocher pèse trop lourd pour son rang")))
++        if [(o.objective, o.band, o.verdict is None) for o in outcomes] != [
++                (STEPS[0], "success", False), (STEPS[1], "blocked", True)]:
++            fail(f"DV3: blocked at 1 -> {[(o.objective, o.band) for o in outcomes]}")
++        play, character = play_of(db, ids["one"]), db.get(Character, ids["pc"])
++        sheet = freeze_facts(outcomes, ConcordanceResult((), (), (), (), ()), db.get(Batch, ids["one"]), character, db)
++        if sheet.steps[1].blocked_detail != "ce rocher pèse trop lourd pour son rang" or \
++                "ce rocher pèse trop lourd pour son rang" not in _render_fact_sheet(sheet):
++            fail(f"DV3: the narrator is told {sheet.steps[1].blocked_detail!r}")
++        steps = {m.payload.get("step_id") for m in emit_mutations(outcomes, play, character, db)}
++        if steps != {outcomes[0].agenda_step_id}:
++            fail("DV3: the blocked step proposes something")
++        if [o.band for o in _resolve(db, ids["one"], kept_from(ids["sheet"], (7, "x")))] != ["success", "partial", "success"]:
++            fail("DV3: a step the day does not reach changed it")
++        db.rollback()
++        resolution.randint = loaded(1, 1)
++        if [o.band for o in _resolve(db, ids["one"], DayDirectives(blocked=(1, "x")))] != ["failure"]:
++            fail("DV3: a day that failed before the step still blocks it")
++    finally:
++        resolution.randint = saved
++
++
++def rule_dv4(engine, ids) -> None:
++    from sqlmodel import Session, select
++
++    import world_engine.db as dbmod
++    from world_engine import resolution
++    from world_engine.cockpit import day_replay, day_runner
++    from world_engine.cockpit.routes import day as day_route
++    from world_engine.day_directives import as_json, kept_from
++    from world_engine.journal_db import ensure_journal, open_journal
++    from world_engine.models import ProposedMutation
++    from world_engine.writes.journal import write_removal, write_run
++
++    given: list[dict] = []
++    real_plan, real_resolve, saved = day_route.plan_day, day_route.resolve_day, resolution.randint
++
++    def resolve(batch_id, db, **kwargs):
++        given.append(kwargs)
++        return real_resolve(batch_id, db, **kwargs)
++
++    def effects(batch: str) -> list:
++        with Session(engine) as db:
++            return list(db.exec(select(ProposedMutation).where(
++                ProposedMutation.pass_play_id == play_of(db, batch).id, ProposedMutation.mutation_type == "agenda_step_change")
++                .order_by(ProposedMutation.proposed_at, ProposedMutation.id)).all())
++
++    day_route.plan_day, day_route.resolve_day = plan, resolve
++    try:
++        for sandbox in (False, True):
++            dbmod.IS_SANDBOX = sandbox
++            resolution.randint = loaded(5, 5, 6, 6, 5, 5)
++            with Session(engine) as db:
++                batch = declare(db, ids)
++            if day_runner.run_day(batch) is not None or given.pop() != {}:
++                fail(f"DV4: a first run, sandbox {sandbox}, failed or was given directives")
++        first = effects(batch)
++        if [m.status for m in first] != ["applied"] * 3:
++            fail(f"DV4: the first run left {[m.status for m in first]}")
++            return
++
++        # The same day again, as a replay leaves it: planned, not resolved.
++        ensure_journal()
++        with Session(engine) as db:
++            sheet = sheet_of(db, batch)
++            again = declare(db, ids)
++            plan(again, db)
++        with Session(engine) as db:
++            step_ids = [s.id for s in _ordered_steps(db, again)]
++        withdrawn = {**first[2].payload, "step_id": step_ids[2]}
++        with open_journal() as jdb:
++            write_run(jdb, world_ref=ids["world"], batch_ref=again, mode="garder",
++                      directives=as_json(kept_from(sheet, None)), narrative="x")
++            write_removal(jdb, batch_ref=again, mutation_ref="m", mutation_type="agenda_step_change", label="l", detail=None,
++                          payload=withdrawn)
++            jdb.commit()
++        resolution.randint = loaded()
++        if day_runner.run_day(again) is not None:
++            fail("DV4: the replayed day failed")
++        if not given or given.pop().get("directives") != kept_from(sheet, None):
++            fail("DV4: the resolution was not given the version's directives")
++        got = [(m.status, (m.creator_notes or "").splitlines()) for m in effects(again)]
++        if [s for s, _n in got] != ["applied", "applied", "rejected"] or got[2][1] != [day_replay.WITHDRAWN_NOTE]:
++            fail(f"DV4: the withdrawn effect -> {got}")
++
++        # Two effects alike, one withdrawn: one is rejected.
++        with Session(engine) as db:
++            twin = declare(db, ids)
++            day = play_of(db, twin).id
++            for _ in range(2):
++                db.add(ProposedMutation(world_id=ids["world"], source_type="pass_play", pass_play_id=day, status="proposed",
++                                        mutation_type="knowledge_change", payload={"k": 1}, proposed_by="local_ai"))
++            db.commit()
++            with open_journal() as jdb:
++                write_removal(jdb, batch_ref=twin, mutation_ref="m", mutation_type="knowledge_change", label="l", detail=None,
++                              payload={"k": 1})
++                jdb.commit()
++            if day_replay.withdraw_effects(db, day, twin) != 1:
++                fail("DV4: one withdrawal rejects two effects alike")
++    finally:
++        day_route.plan_day, day_route.resolve_day, resolution.randint = real_plan, real_resolve, saved
++        dbmod.IS_SANDBOX = False
++    tree = ast.parse((PKG / "cockpit" / "day_replay.py").read_text(encoding="utf-8"))
++    for name in ("directives_of", "withdraw_effects"):
++        func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
++        if ast.unparse(func.body[1]) != "require_sandbox()":
++            fail(f"DV4: {name} does not start with require_sandbox()")
++
++
++def _ordered_steps(db, batch_id: str) -> list:
++    from sqlmodel import select
++
++    from world_engine.models import AgendaStep
++
++    return list(db.exec(select(AgendaStep).where(AgendaStep.agenda_id == play_of(db, batch_id).agenda_id)
++                        .order_by(AgendaStep.step_order)).all())
++
++
++def main() -> None:
++    try:
++        engine = fresh_engine()
++        from sqlmodel import Session
++
++        with Session(engine) as db:
++            ids = fixture(db)
++            for rule, args in ((rule_dv1, ()), (rule_dv2, (db, ids)), (rule_dv3, (db, ids))):
++                try:
++                    rule(*args)
++                except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++                    fail(f"{rule.__name__} crashed: {exc!r}")
++        try:
++            rule_dv4(engine, ids)
++        except Exception as exc:  # noqa: BLE001
++            fail(f"rule_dv4 crashed: {exc!r}")
++    except Exception as exc:  # noqa: BLE001
++        fail(f"setup crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        sys.exit(1)
++    print("PASS: day_directives -- DV1-DV4: the kept dice, the blocked step, the withdrawn effects, and nothing for any other day")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tooling/verify/checks/day_snapshot.py b/tooling/verify/checks/day_snapshot.py
+index 0426da8..722682c 100644
+--- a/tooling/verify/checks/day_snapshot.py
++++ b/tooling/verify/checks/day_snapshot.py
+@@ -136,6 +136,7 @@ def rule_ds2(engine, snap, ids) -> None:
+             fail(f"DS2: after restore: {names}, {tables} table(s) born after, {mode}, {sound}")
+     if journal.read_bytes() != b"the desk's own":
+         fail("DS2: the journal's file changed")
++    journal.unlink()
+ 
+ 
+ def rule_ds3(engine, snap, ids) -> None:

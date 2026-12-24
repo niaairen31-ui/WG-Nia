@@ -1,0 +1,673 @@
+diff --git a/scripts/apply_ticket_0134_desk_rule_prompt.py b/scripts/apply_ticket_0134_desk_rule_prompt.py
+new file mode 100644
+index 0000000..3a9b82e
+--- /dev/null
++++ b/scripts/apply_ticket_0134_desk_rule_prompt.py
+@@ -0,0 +1,60 @@
++"""One-shot, idempotent delivery of the desk's `desk_rule` prompt head onto
++the live DB (TICKET-0134, BRIEF-0134-D).
++
++Same CREATE-HEAD pattern as apply_ticket_0133_desk_prompts.py: it goes over
++every desk head, so a database that never had the 0133 ones gets them too.
++It embeds NO prompt text and NO head fields -- both come from
++seed_pilot.DESK_PROMPT_HEADS (single source) -- and relies on
++upsert_prompt_template's idempotence (S2): a first run reports the head
++`created`, a second run `existing`, and an existing head's text is never
++touched.
++
++Touches nothing else: no canon row, no other template.
++
++Safe to re-run.
++"""
++
++from __future__ import annotations
++
++import os
++import sys
++from pathlib import Path
++
++_env = os.environ.get("WORLD_ENGINE_ENV")
++if _env not in ("prod", "test", "sandbox"):
++    print(
++        "apply_ticket_0134_desk_rule_prompt.py refuses to run unless "
++        f"WORLD_ENGINE_ENV is 'prod', 'test' or 'sandbox' (got: {_env or 'unset'})."
++    )
++    sys.exit(1)
++
++SRC = Path(__file__).resolve().parent.parent / "src"
++sys.path.insert(0, str(SRC))
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++
++from sqlmodel import Session  # noqa: E402
++
++import seed_pilot  # noqa: E402
++from world_engine.db import engine  # noqa: E402
++
++
++def main() -> None:
++    with Session(engine) as session:
++        before_created = len(seed_pilot._created)
++        before_updated = len(seed_pilot._updated)
++        before_existing = len(seed_pilot._existing)
++
++        for entry in seed_pilot.DESK_PROMPT_HEADS:
++            seed_pilot.upsert_prompt_template(session, **entry)
++        session.commit()
++
++        for table, id_ in seed_pilot._created[before_created:]:
++            print(f"created  {table}/{id_}")
++        for table, id_ in seed_pilot._updated[before_updated:]:
++            print(f"updated  {table}/{id_}")
++        for table, id_ in seed_pilot._existing[before_existing:]:
++            print(f"existing {table}/{id_}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/desk_prompts.py b/scripts/desk_prompts.py
+index 86889ad..a7fe618 100644
+--- a/scripts/desk_prompts.py
++++ b/scripts/desk_prompts.py
+@@ -121,3 +121,28 @@ DEMANDE DE LA CRÉATRICE : {comment}
+ PASSAGE COMMENTÉ :
+ {passage}
+ """
++
++DESK_RULE_SYSTEM_PROMPT = """\
++Dans un jeu de rôle, la créatrice du monde lit le récit d'une journée et dit \
++qu'une action n'aurait jamais dû être possible. Tu écris pourquoi, et la règle \
++qui aurait dû l'empêcher. Écris en français simple, sans jargon.
++
++- "raison" : ce qui empêche le personnage, en une courte proposition qui \
++complète « il n'a pas pu l'entreprendre : ... ». Dis seulement ce que le \
++commentaire dit ou implique.
++- "compris" : ce que la créatrice veut, en une ou deux phrases.
++- "regle" : la règle générale qui manque à l'outil, en quelques mots \
++commençant par un verbe, assez large pour resservir à d'autres personnages.
++
++Réponds UNIQUEMENT avec un objet JSON valide sur une seule ligne :
++{"raison":"...","compris":"...","regle":"..."}\
++"""
++
++DESK_RULE_USER_TEMPLATE = """\
++COMMENTAIRE DE LA CRÉATRICE : {comment}
++
++L'ACTION : {action}
++
++LE PASSAGE QUI LA RACONTE :
++{passage}
++"""
+diff --git a/scripts/seed_pilot.py b/scripts/seed_pilot.py
+index 77527fd..24dc200 100644
+--- a/scripts/seed_pilot.py
++++ b/scripts/seed_pilot.py
+@@ -2762,6 +2762,17 @@ DESK_PROMPT_HEADS = (
+         variables=["kinds", "comment", "passage"],
+         destination="local",
+     ),
++    # TICKET-0134 (B1): why an action was impossible, and the missing rule.
++    dict(
++        id="pt-desk-rule",
++        name="Guichet — l'action impossible",
++        usage="desk_rule",
++        world_id=None,
++        system_prompt=desk_prompts.DESK_RULE_SYSTEM_PROMPT,
++        user_template=desk_prompts.DESK_RULE_USER_TEMPLATE,
++        variables=["comment", "action", "passage"],
++        destination="local",
++    ),
+ )
+ 
+ 
+diff --git a/src/world_engine/cockpit/desk_apply.py b/src/world_engine/cockpit/desk_apply.py
+index be60cc6..5a2e3ef 100644
+--- a/src/world_engine/cockpit/desk_apply.py
++++ b/src/world_engine/cockpit/desk_apply.py
+@@ -177,6 +177,11 @@ def _character_attach(db: Session, world_id: str, proposal: DeskProposal) -> str
+     return entity.id
+ 
+ 
++def _impossible(db: Session, world_id: str, proposal: DeskProposal) -> Optional[str]:
++    """Nothing in the world: the replay blocks the step (TICKET-0134, B1)."""
++    return None
++
++
+ APPLIERS: dict[str, Callable[[Session, str, DeskProposal], Optional[str]]] = {
+     "passage": _passage,
+     "fait_modifier": _fact_change,
+@@ -186,6 +191,7 @@ APPLIERS: dict[str, Callable[[Session, str, DeskProposal], Optional[str]]] = {
+     "relation": _relation,
+     "personnage_creer": _character_new,
+     "personnage_rattacher": _character_attach,
++    "action_impossible": _impossible,
+ }
+ 
+ 
+diff --git a/src/world_engine/desk_agent.py b/src/world_engine/desk_agent.py
+index 505c35f..5f69fc5 100644
+--- a/src/world_engine/desk_agent.py
++++ b/src/world_engine/desk_agent.py
+@@ -7,6 +7,8 @@ one more decision, and the run starts again from the first step, reading
+ the kept ones instead of asking them twice. The chain:
+ 
+     sorte -> hors_liste: a « Suivi » card, and nothing else
++          -> action_impossible: the commented passage, or which one; its step
++             is proposed blocked, for « Rejouer », and a card asks the rule
+           -> passage: the commented passage, or which one
+           -> fait_*: fiche, then fait (and facette when there is none to pick)
+           -> renommer: fiche
+@@ -45,6 +47,8 @@ FEELING_TYPES = ("character", "faction")
+ NO_FICHE = ("Je ne sais pas de quelle fiche tu parles. Écris son nom exact dans un nouveau commentaire.")
+ NO_FACT = "Aucun fait de « {name} » ne correspond : il n'y a rien à retirer."
+ NO_PERSON = "Je ne sais pas de quelle personne de la journée tu parles."
++NO_STEP = "Cette journée n'a pas d'étape à bloquer. Commente le passage qui raconte l'action, ou repars de la déclaration."
++ALREADY_BLOCKED = "Cette action est déjà bloquée dans la journée. Pour changer le texte, demande de réécrire le passage."
+ NAME_TAKEN = "Une fiche active s'appelle déjà « {name} »."
+ 
+ DraftCharacter = Callable[[str], dict]
+@@ -144,15 +148,37 @@ class _Run:
+ 
+     # --- the kinds ------------------------------------------------------------
+ 
++    def _passage_number(self) -> int:
++        """The commented passage, or the one the whole-day comment is about."""
++        if self.comment.passage_number is not None:
++            return self.comment.passage_number
++        coded = dq.passage_question(list(self.day.passages))
++        picked = self.step("passage", coded.question, coded.values)
++        if picked.key == dq.NONE_KEY:
++            raise DeskStop("Je ne sais pas de quel passage tu parles. Commente le passage lui-même.")
++        return int(picked.value)
++
+     def passage_kind(self) -> None:
+-        number = self.comment.passage_number
+-        if number is None:
+-            coded = dq.passage_question(list(self.day.passages))
+-            picked = self.step("passage", coded.question, coded.values)
+-            if picked.key == dq.NONE_KEY:
+-                raise DeskStop("Je ne sais pas quel passage réécrire. Commente le passage lui-même.")
+-            number = int(picked.value)
+-        self.rewrite(number, "")
++        self.rewrite(self._passage_number(), "")
++
++    def impossible(self) -> str:
++        """B1 (TICKET-0134): the step is proposed blocked, with her reason;
++        « Rejouer » makes it so. The missing rule goes to « Suivi »."""
++        number = self._passage_number()
++        position = self.day.step_of(number)
++        if position is None:
++            raise DeskStop(NO_STEP)
++        if self.day.is_blocked(position):
++            raise DeskStop(ALREADY_BLOCKED)
++        action, passage = self.day.steps[position], self.day.passage(number)
++        rule = desk_writer.write_rule(self.db, self.day.world_id, comment=self.comment.body, action=action, passage=passage)
++        self.propose("action_impossible", f"Étape {position + 1} : impossible",
++                     {"position": position, "reason": rule["raison"]}, before_text=action,
++                     after_text=f"Impossible : {rule['raison']}.", passage_number=number,
++                     note="Prend effet quand tu rejoues la journée.")
++        _journal.write_card(self.jdb, comment=self.comment, nature="regle_manquante", understood=rule["compris"],
++                            reason=rule["raison"], imagined_kind=rule["regle"])
++        return ""
+ 
+     def rewrite(self, number: int, correction: str) -> None:
+         before = self.day.passage(number)
+@@ -296,7 +322,7 @@ class _Run:
+         correction = {
+             "fait_modifier": self.fact_change, "fait_ajouter": self.fact_add, "fait_retirer": self.fact_remove,
+             "renommer": self.rename, "relation": self.relation, "personnage_creer": self.character_new,
+-            "personnage_rattacher": self.character_attach,
++            "personnage_rattacher": self.character_attach, "action_impossible": self.impossible,
+         }[kind]()
+         if not correction or self.comment.passage_number is None:
+             return
+diff --git a/src/world_engine/desk_day.py b/src/world_engine/desk_day.py
+index 15210c4..f4ab64c 100644
+--- a/src/world_engine/desk_day.py
++++ b/src/world_engine/desk_day.py
+@@ -12,6 +12,8 @@ from typing import Optional
+ from sqlmodel import Session, select
+ 
+ from .atelier_reads import passages
++from .day_narration import BAND_MARKERS
++from .day_resolve import BLOCKED_BAND
+ from .desk_questions import MAX_CANDIDATES, Candidate
+ from .desk_reads import corrected_passages
+ from .facet_reads import facts_of
+@@ -36,6 +38,22 @@ class DeskDay:
+     entity_ids: tuple[str, ...]          # the day's fact sheet: persons, then places
+     germs: tuple[tuple[str, str], ...]   # (mutation id, name), the open person germs
+     location_id: Optional[str]           # where the character is
++    steps: tuple[str, ...] = ()          # the objectives the day walked, in order
++
++    def step_of(self, number: int) -> Optional[int]:
++        """The step (position, 0 first) a passage tells: a step's text opens
++        with its band marker and may run over several passages. None when
++        the narrative has no markers."""
++        opened = sum(self._marker(p) is not None for p in self.passages[:number])
++        return opened - 1 if opened and opened <= len(self.steps) else None
++
++    def is_blocked(self, position: int) -> bool:
++        markers = [m for m in map(self._marker, self.passages) if m is not None]
++        return markers[position] == BAND_MARKERS[BLOCKED_BAND]
++
++    @staticmethod
++    def _marker(passage: str) -> Optional[str]:
++        return next((m for m in BAND_MARKERS.values() if passage.startswith(m)), None)
+ 
+     def passage(self, number: Optional[int]) -> Optional[str]:
+         return self.passages[number - 1] if number is not None and 1 <= number <= len(self.passages) else None
+@@ -76,6 +94,7 @@ def desk_day(db: Session, jdb: Session, pass_play: PassPlay) -> DeskDay:
+         entity_ids=tuple(dict.fromkeys(refs)),
+         germs=tuple((m.id, germ_name(m)) for m in open_germs(db, pass_play.id)),
+         location_id=character.current_location_id,
++        steps=tuple(s["objective"] for s in sheet.get("steps", [])),
+     )
+ 
+ 
+diff --git a/src/world_engine/desk_kinds.py b/src/world_engine/desk_kinds.py
+index 71d3079..00b027b 100644
+--- a/src/world_engine/desk_kinds.py
++++ b/src/world_engine/desk_kinds.py
+@@ -61,15 +61,19 @@ DESK_KINDS: tuple[DeskKind, ...] = (
+         "personnage_rattacher", "Rattacher à une fiche existante",
+         "Dire qu'une personne sans nom de la journée est en fait quelqu'un qui a déjà une fiche.",
+         "Le garde du portail, c'est Bram.", needs_germ=True),
++    DeskKind(
++        "action_impossible", "Déclarer une action impossible",
++        "Dire qu'une action de la journée n'aurait jamais dû pouvoir se faire : le personnage n'en a pas la "
++        "force, le rang, le droit ou le moyen, ou le monde ne le permet pas.",
++        "Il n'aurait jamais dû pouvoir soulever ce rocher."),
+ )
+ 
+ KIND_BY_KEY: dict[str, DeskKind] = {kind.key: kind for kind in DESK_KINDS}
+ 
+ OUT_OF_LIST_LABEL = "Autre chose : envoyer dans « Suivi »"
+ OUT_OF_LIST_DESCRIPTION = (
+-    "Aucune de ces corrections ne convient : une règle du jeu ou du monde, une action qui aurait dû être "
+-    "impossible, un objet, de l'argent, une quête, une compétence, un rang, un nouveau lieu ou une nouvelle "
+-    "faction, supprimer quelqu'un, annuler une conséquence."
++    "Aucune de ces corrections ne convient : une règle générale du jeu ou du monde, un objet, de l'argent, "
++    "une quête, une compétence, un rang, un nouveau lieu ou une nouvelle faction, supprimer quelqu'un."
+ )
+ 
+ RELATION_LABELS_FR: dict[str, str] = {
+diff --git a/src/world_engine/desk_questions.py b/src/world_engine/desk_questions.py
+index 430d027..7c2e896 100644
+--- a/src/world_engine/desk_questions.py
++++ b/src/world_engine/desk_questions.py
+@@ -25,7 +25,7 @@ MAX_LABEL_CHARS = 220
+ # O1: the same step, asked to the creator. `recit` is never asked.
+ ASKED_FR: dict[str, str] = {
+     "sorte": "Quelle correction demandes-tu ?",
+-    "passage": "Quel passage veux-tu réécrire ?",
++    "passage": "De quel passage parles-tu ?",
+     "personne": "De quelle personne de la journée parles-tu ?",
+     "fiche": "De quelle fiche parles-tu ?",
+     "facette": "Quelle sorte d'information est-ce ?",
+@@ -110,7 +110,7 @@ def entity_question(candidates: Iterable[Candidate], *, asking: str = "De qui ou
+ 
+ 
+ def passage_question(passages: list[str]) -> Coded:
+-    return coded("p", "Quel passage du récit faut-il réécrire ?",
++    return coded("p", "De quel passage du récit parle le commentaire ?",
+                  (Candidate(str(n), text) for n, text in enumerate(passages, start=1)), "Aucun de ces passages.")
+ 
+ 
+diff --git a/src/world_engine/desk_reads.py b/src/world_engine/desk_reads.py
+index 15e9f52..a09acc7 100644
+--- a/src/world_engine/desk_reads.py
++++ b/src/world_engine/desk_reads.py
+@@ -64,7 +64,7 @@ def comment_dict(jdb: Session, comment: DeskComment) -> dict:
+     waiting = next((d for d in decisions if d.key is None), None)
+     proposals = jdb.exec(select(DeskProposal).where(DeskProposal.comment_id == comment.id)
+                          .order_by(DeskProposal.created_at, DeskProposal.id)).all()
+-    carded = jdb.exec(select(DeskCard.id).where(DeskCard.comment_id == comment.id)).first()
++    carded = jdb.exec(select(DeskCard.nature).where(DeskCard.comment_id == comment.id)).first()
+     return {
+         "id": comment.id, "passage_number": comment.passage_number, "body": comment.body, "status": comment.status,
+         "error": comment.error,
+@@ -72,7 +72,7 @@ def comment_dict(jdb: Session, comment: DeskComment) -> dict:
+                        for d in decisions if d.key is not None and d.label],
+         "question": _question_dict(jdb, waiting) if waiting is not None else None,
+         "proposals": [proposal_dict(p) for p in proposals],
+-        "sent_to_suivi": carded is not None,
++        "sent_to_suivi": carded is not None, "card_nature": carded,
+     }
+ 
+ 
+diff --git a/src/world_engine/desk_ticket.py b/src/world_engine/desk_ticket.py
+index a804e53..8a4d49a 100644
+--- a/src/world_engine/desk_ticket.py
++++ b/src/world_engine/desk_ticket.py
+@@ -1,4 +1,4 @@
+-"""The text « Accepter » gives on a « Suivi » card: one request outside the desk's list, ready to paste in the planning chat (TICKET-0133, C1).
++"""The text « Accepter » gives on a « Suivi » card: one request outside the desk's list, or one missing rule (TICKET-0134), ready to paste in the planning chat (TICKET-0133, C1).
+ 
+ Pure: the card's own words in a fixed frame, no model. The frame names the
+ list as it stood, so the chat knows what the desk could already do.
+@@ -14,18 +14,24 @@ TITLES: dict[str, str] = {
+     "regle_manquante": "Ajouter une règle manquante",
+ }
+ 
++FRAMES: dict[str, tuple[str, str]] = {
++    "nouvelle_sorte": ("Pourquoi la liste ne suffit pas", "La sorte qu'il imagine"),
++    "regle_manquante": ("Pourquoi l'action aurait dû être impossible", "La règle qu'il imagine"),
++}
++
+ 
+ def ticket_text(card: DeskCard) -> str:
+     passage = card.passage_text or "(commentaire sur toute la journée)"
+     kinds = ", ".join(k.label.lower() for k in DESK_KINDS)
++    why, wanted = FRAMES[card.nature]
+     return (
+         f"J'ouvre un ticket : {TITLES[card.nature]} — {card.imagined_kind}\n\n"
+         f"Ma demande, telle que je l'ai écrite :\n« {card.request} »\n\n"
+         f"Où : monde {card.world_name}, {card.character_name}, jour {card.day_number}.\n"
+         f"Le passage que je commentais :\n« {passage} »\n\n"
+         f"Ce que l'agent a compris : {card.understood}\n"
+-        f"Pourquoi la liste ne suffit pas : {card.reason}\n"
+-        f"La sorte qu'il imagine : {card.imagined_kind}\n\n"
++        f"{why} : {card.reason}\n"
++        f"{wanted} : {card.imagined_kind}\n\n"
+         f"Ce que le guichet sait déjà faire : {kinds}.\n\n"
+         "Fais la RECON sur main, dis-moi ce qui existe déjà pour écrire cela, puis propose-moi les choix à "
+         "trancher en blocs A/B/C avant de rédiger le ticket."
+diff --git a/src/world_engine/desk_writer.py b/src/world_engine/desk_writer.py
+index d3afce7..108aafd 100644
+--- a/src/world_engine/desk_writer.py
++++ b/src/world_engine/desk_writer.py
+@@ -1,4 +1,4 @@
+-"""The desk's words: the passage, the fact, the name and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
++"""The desk's words: the passage, the fact, the name, the missing rule and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
+ 
+ Each function is one `prompt_call.call_json` on its own usage, its answer
+ checked by code; a wrong shape raises `LlmParseError`. Nothing is written.
+@@ -71,6 +71,17 @@ def write_name(db: Session, world_id: str, *, entity: str, comment: str) -> str:
+     return name
+ 
+ 
++def write_rule(db: Session, world_id: str, *, comment: str, action: str, passage: str) -> dict[str, str]:
++    """Why an action is impossible (`raison`, a clause the narrator reads)
++    and the rule that would have said so (`compris`, `regle`)."""
++    parsed = prompt_call.call_json(db, "desk_rule", {
++        "comment": comment, "action": action, "passage": _MARKER.sub("", passage),
++    }, None, chat, world_id=world_id)
++    out = {key: _text(parsed, key, "desk_rule") for key in ("raison", "compris", "regle")}
++    out["raison"] = " ".join(out["raison"].replace("[", "").replace("]", "").split()).rstrip(" .")
++    return out
++
++
+ def write_card_text(db: Session, world_id: str, *, comment: str, passage: str) -> dict[str, str]:
+     parsed = prompt_call.call_json(db, "desk_card", {
+         "comment": comment, "passage": passage, "kinds": "\n".join(f"- {k.label}" for k in DESK_KINDS),
+diff --git a/src/world_engine/prompt_registry.py b/src/world_engine/prompt_registry.py
+index 7bf616b..7dc62ee 100644
+--- a/src/world_engine/prompt_registry.py
++++ b/src/world_engine/prompt_registry.py
+@@ -425,6 +425,14 @@ PROMPT_REGISTRY: dict[str, PromptSpec] = {
+         premise="none",
+         premise_reason="Copies a name out of the comment.",
+     ),
++    "desk_rule": PromptSpec(
++        surface="authoring",
++        world_scoped=False,
++        dry_run_capable=False,
++        call_sites=("src/world_engine/desk_writer.py:write_rule",),
++        default_model=_author_model,
++        premise="player",
++    ),
+     "desk_card": PromptSpec(
+         surface="authoring",
+         world_scoped=False,
+diff --git a/tooling/bench/desk_comments_fr.json b/tooling/bench/desk_comments_fr.json
+index 8d662be..a5e68ef 100644
+--- a/tooling/bench/desk_comments_fr.json
++++ b/tooling/bench/desk_comments_fr.json
+@@ -15,7 +15,7 @@
+   "cas": [
+     {"id": "c01", "passage": "1", "commentaire": "Sa cape est rouge, pas bleue.", "sorte": "fait_modifier", "recit": "oui", "cible": "Ailin", "fait": "Tenue : Une cape bleue et des gants tachés."},
+     {"id": "c02", "passage": "1", "commentaire": "Je veux plus de détails sur l'atelier, les odeurs, la chaleur", "sorte": "passage", "recit": null, "cible": null, "fait": null},
+-    {"id": "c03", "passage": "3", "commentaire": "Il aurait jamais dû être capable de soulever ce rocher, c'est impossible à son niveau", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
++    {"id": "c03", "passage": "3", "commentaire": "Il aurait jamais dû être capable de soulever ce rocher, c'est impossible à son niveau", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null},
+     {"id": "c04", "passage": "2", "commentaire": "Le garde mérite une vraie fiche, je veux le revoir", "sorte": "personnage_creer", "recit": "non", "cible": null, "fait": null},
+     {"id": "c05", "passage": "2", "commentaire": "Le garde c'est Bram en fait", "sorte": "personnage_rattacher", "recit": "oui", "cible": null, "fait": null},
+     {"id": "c06", "passage": "3", "commentaire": "trop méchant, adoucis le dialogue de Doran", "sorte": "passage", "recit": null, "cible": null, "fait": null},
+@@ -44,6 +44,8 @@
+     {"id": "c29", "passage": "3", "commentaire": "Ailin et Doran se détestent, ça devrait paraître", "sorte": "relation", "recit": "non", "cible": "Ailin", "fait": null},
+     {"id": "c30", "passage": "2", "commentaire": "Je veux une quête pour récupérer les herbes refusées", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
+     {"id": "c31", "passage": "2", "commentaire": "Le garde au portail, c'est le même que celui du terrain d'entraînement, Bram", "sorte": "personnage_rattacher", "recit": "oui", "cible": null, "fait": null},
+-    {"id": "c32", "passage": "3", "commentaire": "Annule la perte, elle aurait pas dû perdre ce combat", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null}
++    {"id": "c32", "passage": "3", "commentaire": "Annule la perte, elle aurait pas dû perdre ce combat", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
++    {"id": "c33", "passage": "1", "commentaire": "Ça marche pas, les racines de lune ça se broie seulement la nuit, elle a pas pu faire ça le matin", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null},
++    {"id": "c34", "passage": "2", "commentaire": "Elle a pas le droit d'entrer à l'intendance avec son rang, ça aurait dû être refusé", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null}
+   ]
+ }
+diff --git a/tooling/verify/checks/desk_agent.py b/tooling/verify/checks/desk_agent.py
+index 8a8a201..7bb299c 100644
+--- a/tooling/verify/checks/desk_agent.py
++++ b/tooling/verify/checks/desk_agent.py
+@@ -5,7 +5,7 @@ of its label; `?` before it means « hésite ». A script not used to its last
+ answer, or one that runs out, fails.
+ 
+ DA1 -- the chain, kind by kind, on one day of world « Aestia »: each of the
+-   eight kinds gives exactly its proposals (kind, before, after), with the
++   nine kinds gives exactly its proposals (kind, before, after), with the
+    passage's rewrite after « oui » and none after « non »; a `bloc` facet
+    already written turns an addition into a change; a person of the day is
+    taken as the new character's germ.
+@@ -14,9 +14,13 @@ DA2 -- the doubt (O1). A hesitant `sorte` stops the run: status `question`,
+    creator's answer is kept, not asked again, and the run goes to its end. A
+    hesitant `recit` never asks: it proposes.
+ DA3 -- outside the list: one `nouvelle_sorte` card with the model's three
+-   texts, no proposal.
++   texts, no proposal. An impossible action (TICKET-0134) gives one
++   `regle_manquante` card beside its proposal, whose payload names the step
++   its passage tells -- a passage without a marker belongs to the step
++   opened before it -- and the reason, cleaned of its last period.
+ DA4 -- failures end on the comment: no fiche, a name absent from the
+-   comment, a name already taken, an unreadable answer, Ollama down -- status
++   comment, a name already taken, an unreadable answer, Ollama down, an
++   action already blocked, a narrative without steps -- status
+    `failed` with a reason; the proposal made before a failed rewrite stays.
+ DA5 -- the passage: one block, the band marker put back by code, a name the
+    narrative did not hold is noted.
+@@ -43,6 +47,7 @@ FAILURES: list[str] = []
+ SCRIPT: list = []
+ P1 = "[RÉUSSITE] Ailin attend, sa cape bleue sur l'épaule."
+ P2 = "[ÉCHEC] Un garde ricane."
++RULE = {"raison": "il n'a pas le rang.", "compris": "A", "regle": "Vérifier le rang"}
+ 
+ 
+ def fail(msg: str) -> None:
+@@ -137,7 +142,9 @@ def fixture(db) -> dict:
+     db.flush()
+     day = write_pass_play(db, batch_id=batch.id, session_id=session.id, character_id=ids["pc"], declared_action="d")
+     write_pass_play_resolution(
+-        db, pass_play=day, fact_sheet={"npcs": [{"id": ids["ailin"], "name": "Ailin"}], "locations": []},
++        db, pass_play=day, fact_sheet={
++            "npcs": [{"id": ids["ailin"], "name": "Ailin"}], "locations": [],
++            "steps": [{"objective": "Voir Ailin", "band": "success"}, {"objective": "Passer le garde", "band": "failure"}]},
+         prose="x", judge_verdict={})
+     day.status = "resolved"
+     db.add(day)
+@@ -227,6 +234,8 @@ def rule_da1(db, jdb, ids) -> None:
+          [("personnage_creer", None, "Un garde.\nGrand.\nBut : Voir la mer")]),
+         ("le garde c'est Ailin", 2, ["personnage_rattacher", "un garde", "Ailin", "non"],
+          [("personnage_rattacher", "un garde", "Ailin")]),
++        ("personne ne passe ce garde", 2, ["action_impossible", dict(RULE)],
++         [("action_impossible", "Passer le garde", "Impossible : il n'a pas le rang.")]),
+     )
+     from world_engine.desk_kinds import DESK_KINDS
+ 
+@@ -262,7 +271,7 @@ def rule_da2(db, jdb, ids) -> None:
+         fail(f"DA2: a doubt gives {row.status}, {len(asked)} decision(s)")
+         return
+     options = jdb.exec(select(DeskOption).where(DeskOption.decision_id == asked[0].id).order_by(DeskOption.rank)).all()
+-    if len(options) != 9 or [o.key for o in options[:2]] != ["relation", "passage"]:
++    if len(options) != 10 or [o.key for o in options[:2]] != ["relation", "passage"]:
+         fail(f"DA2: the options are {[o.key for o in options]}")
+     answer_decision(jdb, asked[0], next(o for o in options if o.key == "renommer"))
+     jdb.commit()
+@@ -286,6 +295,25 @@ def rule_da3(db, jdb, ids) -> None:
+     if got != [("nouvelle_sorte", row.body, "A", "B", "C", "ouverte")] or proposals(jdb, row) or row.status != "ready":
+         fail(f"DA3: outside the list -> {row.status}, {got}")
+ 
++    script("action_impossible", "garde", dict(RULE))
++    row = comment(db, jdb, ids, "le garde ne devrait pas la voir", None)
++    cards = jdb.exec(select(DeskCard).where(DeskCard.comment_id == row.id)).all()
++    got = [(c.nature, c.understood, c.reason, c.imagined_kind) for c in cards]
++    made = proposals(jdb, row)
++    if got != [("regle_manquante", "A", "il n'a pas le rang", "Vérifier le rang")] or \
++            [p.payload for p in made] != [{"position": 1, "reason": "il n'a pas le rang"}]:
++        fail(f"DA3: an impossible action -> {row.status} ({row.error}), {got}, {[p.payload for p in made]}")
++
++    from dataclasses import replace
++
++    from world_engine.desk_day import desk_day
++    from world_engine.models import PassPlay
++
++    day = replace(desk_day(db, jdb, db.get(PassPlay, ids["day"])),
++                  passages=("Au matin.", "[RÉUSSITE] Un.", "suite", "[BLOQUÉ] Deux."), steps=("a", "b"))
++    if [day.step_of(n) for n in (1, 2, 3, 4)] != [None, 0, 0, 1] or [day.is_blocked(p) for p in (0, 1)] != [False, True]:
++        fail(f"DA3: passages lead to steps {[day.step_of(n) for n in (1, 2, 3, 4)]}")
++
+ 
+ def rule_da4(db, jdb, ids) -> None:
+     from world_engine.ollama_client import OllamaError
+@@ -303,6 +331,20 @@ def rule_da4(db, jdb, ids) -> None:
+         if row.status != "failed" or not (row.error or "").strip() or len(proposals(jdb, row)) != kept:
+             fail(f"DA4: « {text} » -> {row.status}, {row.error!r}, {len(proposals(jdb, row))} proposal(s)")
+ 
++    from world_engine import desk_agent as agent
++    from world_engine.models import Batch
++
++    saved = db.get(Batch, ids["batch"]).final_result
++    for text, want in (("[BLOQUÉ] Ailin attend.", agent.ALREADY_BLOCKED), ("La journée n'a pas pu commencer.", agent.NO_STEP)):
++        db.get(Batch, ids["batch"]).final_result = text
++        db.commit()
++        script("action_impossible")
++        row = comment(db, jdb, ids, "impossible")
++        if (row.status, row.error) != ("failed", want):
++            fail(f"DA4: impossible on « {text} » -> {row.status}, {row.error!r}")
++    db.get(Batch, ids["batch"]).final_result = saved
++    db.commit()
++
+ 
+ def rule_da5(db, jdb, ids) -> None:
+     script("passage", {"texte": "[ÉCHEC] Elle attend.\n\nSorel la regarde."})
+@@ -348,7 +390,7 @@ def main() -> None:
+         for msg in FAILURES:
+             print(f"FAIL: {msg}")
+         sys.exit(1)
+-    print("PASS: desk_agent -- DA1-DA6: eight kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
++    print("PASS: desk_agent -- DA1-DA6: nine kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tooling/verify/checks/desk_apply.py b/tooling/verify/checks/desk_apply.py
+index 9bf9dc4..521636f 100644
+--- a/tooling/verify/checks/desk_apply.py
++++ b/tooling/verify/checks/desk_apply.py
+@@ -7,7 +7,8 @@ DP1 -- the door. `APPLIERS`' keys equal the closed list; `accept`'s first
+    function naming `APPLIERS`, and only `routes/desk.py` calls `accept(`
+    (AST). Outside the sandbox every route of `routes/desk.py` answers 403.
+ DP2 -- every kind applied, read back from the world: a passage changes the
+-   day's corrected text and no table; a fact changed keeps its id, with
++   day's corrected text and no table; an impossible action changes no table
++   (the replay reads it); a fact changed keeps its id, with
+    « correction » in its history; a fact added with its facet's scope, one
+    added to the world with a `world` default; a fact removed; a rename that
+    keeps `internal_name`, `is_public` and the place; a relation created,
+@@ -131,6 +132,9 @@ def rule_dp2(engine, desk, ids) -> None:
+     desk.apply("mieux", ["passage", {"texte": "Ailin attend, trempée."}])
+     if da._snapshot(engine) != before or desk.day()["corrected_text"] != f"[RÉUSSITE] Ailin attend, trempée.\n\n{da.P2}":
+         fail(f"DP2: a passage gives {desk.day()['corrected_text']!r}")
++    desk.apply("impossible", ["action_impossible", dict(da.RULE)], 2)
++    if da._snapshot(engine) != before:
++        fail("DP2: accepting an impossible action changed the world")
+ 
+     desk.apply("rouge", ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "non"])
+     fact = _rows(engine, Fact, Fact.id == ids["cape"])[0]
+@@ -283,7 +287,7 @@ def main() -> None:
+         for msg in FAILURES:
+             print(f"FAIL: {msg}")
+         sys.exit(1)
+-    print("PASS: desk_apply -- DP1-DP5: one door, the sandbox only; eight kinds applied and read back; refusals write nothing")
++    print("PASS: desk_apply -- DP1-DP5: one door, the sandbox only; nine kinds applied and read back; refusals write nothing")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tooling/verify/checks/desk_cards.py b/tooling/verify/checks/desk_cards.py
+index c4c78f1..dc6acc8 100644
+--- a/tooling/verify/checks/desk_cards.py
++++ b/tooling/verify/checks/desk_cards.py
+@@ -74,14 +74,21 @@ def rule_dc2(client) -> None:
+ 
+ def rule_dc3() -> None:
+     from world_engine.desk_kinds import DESK_KINDS
+-    from world_engine.desk_ticket import TITLES, ticket_text
++    from world_engine.desk_ticket import FRAMES, TITLES, ticket_text
+     from world_engine.journal_db import open_journal
+     from world_engine.models.journal import CARD_NATURES
+ 
+     if set(TITLES) != set(CARD_NATURES):
+         fail(f"DC3: the titles are {sorted(TITLES)}")
+     with open_journal() as jdb:
+-        text = ticket_text(_cards(jdb, 1)[0])
++        card = _cards(jdb, 1)[0]
++        text = ticket_text(card)
++        card.nature = "regle_manquante"
++        rule = ticket_text(card)
++        jdb.rollback()
++    if set(FRAMES) != set(CARD_NATURES) or FRAMES["regle_manquante"][0] not in rule or FRAMES["nouvelle_sorte"][0] in rule \
++            or not rule.startswith("J'ouvre un ticket : Ajouter une règle manquante"):
++        fail(f"DC3: a missing rule is asked as {rule[:120]!r}")
+     for needle in ("« demande 0 »", "Aestia", "jour 4", "« Le passage. »", "Compris.", "Raison.", "Annuler un effet",
+                    *(k.label.lower() for k in DESK_KINDS)):
+         if needle not in text:
+diff --git a/tooling/verify/checks/desk_journal.py b/tooling/verify/checks/desk_journal.py
+index 9ea434a..0c139ab 100644
+--- a/tooling/verify/checks/desk_journal.py
++++ b/tooling/verify/checks/desk_journal.py
+@@ -13,8 +13,7 @@ DJ3 -- the file. `journal_exists` False then True after `ensure_journal`, run
+ DJ4 -- it survives. `copy_prod_into_sandbox` into the journal's directory
+    leaves every row and the file's path untouched.
+ DJ5 -- the vocabularies: each CHECK's literals equal its tuple;
+-   `PROPOSAL_KINDS` is `DESK_KINDS`' keys, then `action_impossible` until
+-   the desk offers it (BRIEF-0134-D); `desk-journal-schema.md` names
++   `PROPOSAL_KINDS` equals `DESK_KINDS`' keys; `desk-journal-schema.md` names
+    `JOURNAL_SCHEMA_VERSION` once as current, and every table and column.
+ DJ6 -- one writer (AST). No file of `src/world_engine` but
+    `writes/journal.py` and `journal_db.py` constructs a journal model.
+@@ -168,8 +167,7 @@ def rule_dj5() -> None:
+     from world_engine.desk_kinds import DESK_KINDS
+     from world_engine.models import journal as m
+ 
+-    if tuple(k for k in m.PROPOSAL_KINDS if k != "action_impossible") != \
+-            tuple(k.key for k in DESK_KINDS if k.key != "action_impossible"):
++    if m.PROPOSAL_KINDS != tuple(k.key for k in DESK_KINDS):
+         fail("DJ5: PROPOSAL_KINDS is not the closed list")
+     want = {"ck_desk_comment_status": m.COMMENT_STATUSES, "ck_desk_decision_by": m.DECIDED_BY,
+             "ck_desk_proposal_kind": m.PROPOSAL_KINDS, "ck_desk_proposal_status": m.PROPOSAL_STATUSES,
+diff --git a/tooling/verify/checks/world_premise.py b/tooling/verify/checks/world_premise.py
+index 14a6374..7ed2641 100644
+--- a/tooling/verify/checks/world_premise.py
++++ b/tooling/verify/checks/world_premise.py
+@@ -3,7 +3,7 @@
+ WP1 -- import. Every `PROMPT_REGISTRY` entry's `premise` is in
+    `world_premise.PREMISE_REGIMES`; its `premise_reason` is non-empty exactly
+    when `premise == "none"`; the keys of each regime equal this check's
+-   literal `CREATOR` (15), `PLAYER` (18) and `NONE` (21) tuples (C-03).
++   literal `CREATOR` (15), `PLAYER` (19) and `NONE` (21) tuples (C-03).
+ WP2 -- fixture. One active world `Aestia` (description, tone, two laws
+    through `write_world_laws`), skill systems `Magie` and `Alchimie`, four
+    states through `write_attribute_definition` (`Rang`, `Esprit lié`, the
+@@ -81,7 +81,7 @@ PLAYER = (
+     "mj_arbitration", "mj_establishment", "mj_gathering", "mj_initiative", "observation_intent",
+     "observation_narration", "world_tick", "world_tick_events", "day_plan", "day_narration",
+     "day_rewrite", "creation_subject", "creation_design",
+-    "desk_passage",
++    "desk_passage", "desk_rule",
+ )
+ NONE = (
+     "world_generation", "room_batch_coherence", "npc_link_coherence", "npc_batch_placement",
