@@ -1,0 +1,1292 @@
+diff --git a/scripts/apply_ticket_0133_desk_prompts.py b/scripts/apply_ticket_0133_desk_prompts.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a645ff563cc04abf5fedf2327ddc1e755f2f89d1
+--- /dev/null
++++ b/scripts/apply_ticket_0133_desk_prompts.py
+@@ -0,0 +1,60 @@
++"""One-shot, idempotent delivery of the TICKET-0133 desk's prompt heads
++(desk_decision, desk_passage, desk_fact, desk_name, desk_card) onto the
++live DB (BRIEF-0133-C).
++
++Same CREATE-HEAD pattern as apply_ticket_0112_condition_prompt.py: it
++embeds NO prompt text and NO head fields -- both come from
++seed_pilot.DESK_PROMPT_HEADS (single source) -- and relies on
++upsert_prompt_template's idempotence (S2): a first run reports the head
++`created`, a second run `existing`, and an existing head's text is never
++touched.
++
++Touches nothing else: no canon row, no other template.
++
++Safe to re-run.
++"""
++
++from __future__ import annotations
++
++import os
++import sys
++from pathlib import Path
++
++_env = os.environ.get("WORLD_ENGINE_ENV")
++if _env not in ("prod", "test", "sandbox"):
++    print(
++        "apply_ticket_0133_desk_prompts.py refuses to run unless "
++        f"WORLD_ENGINE_ENV is 'prod', 'test' or 'sandbox' (got: {_env or 'unset'})."
++    )
++    sys.exit(1)
++
++SRC = Path(__file__).resolve().parent.parent / "src"
++sys.path.insert(0, str(SRC))
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++
++from sqlmodel import Session  # noqa: E402
++
++import seed_pilot  # noqa: E402
++from world_engine.db import engine  # noqa: E402
++
++
++def main() -> None:
++    with Session(engine) as session:
++        before_created = len(seed_pilot._created)
++        before_updated = len(seed_pilot._updated)
++        before_existing = len(seed_pilot._existing)
++
++        for entry in seed_pilot.DESK_PROMPT_HEADS:
++            seed_pilot.upsert_prompt_template(session, **entry)
++        session.commit()
++
++        for table, id_ in seed_pilot._created[before_created:]:
++            print(f"created  {table}/{id_}")
++        for table, id_ in seed_pilot._updated[before_updated:]:
++            print(f"updated  {table}/{id_}")
++        for table, id_ in seed_pilot._existing[before_existing:]:
++            print(f"existing {table}/{id_}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/seed_pilot.py b/scripts/seed_pilot.py
+index fe46d67a4bb5181588beaab7373b4294a85de8aa..77527fd507eb9d2fe351c0ee91c6f1d42d9b3e44 100644
+--- a/scripts/seed_pilot.py
++++ b/scripts/seed_pilot.py
+@@ -22,6 +22,7 @@ from typing import Optional
+ SRC = Path(__file__).resolve().parent.parent / "src"
+ sys.path.insert(0, str(SRC))
+ 
++import desk_prompts  # noqa: E402
+ from sqlmodel import Session, select  # noqa: E402
+ 
+ from world_engine import models as m  # noqa: E402
+@@ -2707,6 +2708,63 @@ CHARACTER_DESIGNER_PROMPT_HEADS = (
+ )
+ 
+ 
++# ----- prompt templates: the Atelier's desk (TICKET-0133, BRIEF-0133-C) -----
++# Texts in scripts/desk_prompts.py, shared with scripts/bench_desk.py. Called by
++# desk_agent (the decisions) and desk_writer (the words).
++DESK_PROMPT_HEADS = (
++    dict(
++        id="pt-desk-decision",
++        name="Guichet — une décision",
++        usage="desk_decision",
++        world_id=None,
++        system_prompt=desk_prompts.DESK_DECISION_SYSTEM_PROMPT,
++        user_template=desk_prompts.DESK_DECISION_USER_TEMPLATE,
++        variables=["state", "question", "options"],
++        destination="local",
++    ),
++    dict(
++        id="pt-desk-passage",
++        name="Guichet — réécrire un passage",
++        usage="desk_passage",
++        world_id=None,
++        system_prompt=desk_prompts.DESK_PASSAGE_SYSTEM_PROMPT,
++        user_template=desk_prompts.DESK_PASSAGE_USER_TEMPLATE,
++        variables=["passage", "comment", "correction"],
++        destination="local",
++    ),
++    dict(
++        id="pt-desk-fact",
++        name="Guichet — écrire un fait",
++        usage="desk_fact",
++        world_id=None,
++        system_prompt=desk_prompts.DESK_FACT_SYSTEM_PROMPT,
++        user_template=desk_prompts.DESK_FACT_USER_TEMPLATE,
++        variables=["entity", "facet", "before", "comment", "passage"],
++        destination="local",
++    ),
++    dict(
++        id="pt-desk-name",
++        name="Guichet — le nouveau nom",
++        usage="desk_name",
++        world_id=None,
++        system_prompt=desk_prompts.DESK_NAME_SYSTEM_PROMPT,
++        user_template=desk_prompts.DESK_NAME_USER_TEMPLATE,
++        variables=["entity", "comment"],
++        destination="local",
++    ),
++    dict(
++        id="pt-desk-card",
++        name="Guichet — la fiche de Suivi",
++        usage="desk_card",
++        world_id=None,
++        system_prompt=desk_prompts.DESK_CARD_SYSTEM_PROMPT,
++        user_template=desk_prompts.DESK_CARD_USER_TEMPLATE,
++        variables=["kinds", "comment", "passage"],
++        destination="local",
++    ),
++)
++
++
+ # ----- day chain prompt text (TICKET-0075; hoisted to module level, TICKET-0076) -----
+ # ----- prompt template: day plan emission (TICKET-0075, BRIEF-0075-b) ---
+ # usage = "day_plan". world_id = NULL. ONE call (F1): the model proposes
+@@ -3737,6 +3795,8 @@ def seed(session: Session) -> None:
+         upsert_prompt_template(session, **entry)
+     for entry in QUEST_TRIAL_PROMPT_HEADS:  # TICKET-0116 (BRIEF-0116-E)
+         upsert_prompt_template(session, **entry)
++    for entry in DESK_PROMPT_HEADS:  # TICKET-0133 (BRIEF-0133-C)
++        upsert_prompt_template(session, **entry)
+     for entry in CHARACTER_DESIGNER_PROMPT_HEADS:  # TICKET-0126 (BRIEF-0126-F)
+         upsert_prompt_template(session, **entry)
+ 
+diff --git a/src/world_engine/desk_agent.py b/src/world_engine/desk_agent.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..505c35f03e5abbb4477995049c6eb351104e1bbf
+--- /dev/null
++++ b/src/world_engine/desk_agent.py
+@@ -0,0 +1,358 @@
++"""The desk's agent: it reads one comment as a chain of closed choices, then has the corrections written, as proposals only (TICKET-0133, C1, E1′, O1).
++
++`run_comment` writes the journal alone -- never the world's database. Each
++choice is kept as a `desk_decision`; under `CONFIDENCE_FLOOR` the step is
++put to the creator (`status='question'`) and the run stops. Her answer is
++one more decision, and the run starts again from the first step, reading
++the kept ones instead of asking them twice. The chain:
++
++    sorte -> hors_liste: a « Suivi » card, and nothing else
++          -> passage: the commented passage, or which one
++          -> fait_*: fiche, then fait (and facette when there is none to pick)
++          -> renommer: fiche
++          -> relation: qui, envers, sentiment, force
++          -> personnage_creer: personne, when the day has unnamed people
++          -> personnage_rattacher: personne, fiche
++    then, when a passage is commented and the kind changes the world:
++    recit -- « le passage devient-il faux ? » -- and a rewrite proposed on
++    « oui », or on a doubt (the creator refuses it in one click).
++
++The character draft comes from `draft_character`, injected by the cockpit
++(`lore_write_apply`'s `create_entity` precedent).
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Callable, Optional
++
++from sqlmodel import Session, select
++
++from . import desk_questions as dq
++from . import desk_writer, prompt_load
++from .decision_client import Question, decide
++from .desk_day import DeskDay, entity_candidates, facet_candidates, fact_candidates, germ_place
++from .desk_kinds import CONFIDENCE_FLOOR, INTENSITY_LABELS_FR, KIND_BY_KEY, OUT_OF_LIST, OUT_OF_LIST_LABEL
++from .facets import FACETS
++from .models import Entity, Fact
++from .models.journal import DeskComment, DeskDecision, DeskProposal
++from .prose_render import fact_text
++from .writes import journal as _journal
++
++DECISION_USAGE = "desk_decision"
++WORLD_VALUE = "monde"
++FEELING_TYPES = ("character", "faction")
++NO_FICHE = ("Je ne sais pas de quelle fiche tu parles. Écris son nom exact dans un nouveau commentaire.")
++NO_FACT = "Aucun fait de « {name} » ne correspond : il n'y a rien à retirer."
++NO_PERSON = "Je ne sais pas de quelle personne de la journée tu parles."
++NAME_TAKEN = "Une fiche active s'appelle déjà « {name} »."
++
++DraftCharacter = Callable[[str], dict]
++
++
++class DeskStop(Exception):
++    """The comment cannot become a proposal; the message is shown."""
++
++
++class _Asked(Exception):
++    """The creator must answer a step first."""
++
++
++@dataclass(frozen=True)
++class _Picked:
++    key: str
++    value: str
++    label: str
++
++
++class _Run:
++    def __init__(self, db: Session, jdb: Session, comment: DeskComment, day: DeskDay,
++                 draft_character: DraftCharacter) -> None:
++        self.db, self.jdb, self.comment, self.day = db, jdb, comment, day
++        self.draft_character = draft_character
++        self.spec = prompt_load.load(db, DECISION_USAGE)
++        self.kept = {d.step: d for d in jdb.exec(
++            select(DeskDecision).where(DeskDecision.comment_id == comment.id)).all()}
++        self.understood: dict[str, str] = {}
++        self.passage = comment.passage_text
++        self.narrative = "\n\n".join(day.passages)
++
++    # --- one step -------------------------------------------------------------
++
++    def step(self, name: str, question: Question, values: Optional[dict[str, dq.Candidate]] = None,
++             *, ask: bool = True) -> _Picked:
++        """The step's answer: kept, decided by the model, or asked."""
++        row = self.kept.get(name)
++        if row is not None:
++            if row.key is None:
++                raise _Asked()
++            picked = _Picked(row.key, row.value or row.key, row.label or "")
++        else:
++            picked = self._decide(name, question, values or {}, ask)
++        self.understood[name] = picked.label
++        return picked
++
++    def _decide(self, name: str, question: Question, values: dict[str, dq.Candidate], ask: bool) -> _Picked:
++        state = dq.state(self.comment.body, self.passage, day=self.narrative, understood=self.understood)
++        got = decide(question, state, model=self.spec.model, system_prompt=self.spec.system_prompt,
++                     user_template=self.spec.user_template)
++        described = {o.key: o.description for o in question.options}
++
++        def picked(key: str) -> _Picked:
++            candidate = values.get(key)
++            if candidate is not None:
++                return _Picked(key, candidate.value, described[key])
++            if key == OUT_OF_LIST:
++                return _Picked(key, key, OUT_OF_LIST_LABEL)
++            kind = KIND_BY_KEY.get(key)
++            return _Picked(key, key, kind.label if kind is not None else described[key])
++
++        asked = ask and got.confidence < CONFIDENCE_FLOOR
++        choice = picked(got.choice)
++        row = _journal.write_decision(
++            self.jdb, comment_id=self.comment.id, step=name, question=dq.ASKED_FR.get(name, question.instructions),
++            key=None if asked else choice.key, value=None if asked else choice.value,
++            label=None if asked else choice.label, confidence=got.confidence,
++            decided_by=None if asked else "modele", model=self.spec.model)
++        if asked:
++            _journal.write_options(self.jdb, row, [(p.key, p.value, p.label) for p in map(picked, got.ranked)])
++            raise _Asked()
++        self.kept[name] = row
++        return choice
++
++    def entity(self, name: str, *, types: Optional[tuple[str, ...]] = None, exclude: tuple[str, ...] = (),
++               asking: Optional[str] = None, world: bool = False) -> _Picked:
++        kwargs = {"types": types} if types else {}
++        candidates = entity_candidates(self.db, self.day, self.comment.body, self.passage, exclude=exclude, **kwargs)
++        if world:
++            candidates.append(dq.Candidate(WORLD_VALUE, "Le monde en général, aucune fiche précise"))
++        if not candidates:
++            raise DeskStop(NO_FICHE)
++        coded = dq.entity_question(candidates, **({"asking": asking} if asking else {}))
++        picked = self.step(name, coded.question, coded.values)
++        if picked.key == dq.NONE_KEY:
++            raise DeskStop(NO_FICHE)
++        return picked
++
++    def name_of(self, entity_id: str) -> str:
++        return self.db.get(Entity, entity_id).name
++
++    def propose(self, kind: str, title: str, payload: dict, **texts) -> DeskProposal:
++        return _journal.write_proposal(
++            self.jdb, world_ref=self.day.world_id, batch_ref=self.day.batch_id, kind=kind, title=title,
++            payload=payload, comment_id=self.comment.id, **texts)
++
++    # --- the kinds ------------------------------------------------------------
++
++    def passage_kind(self) -> None:
++        number = self.comment.passage_number
++        if number is None:
++            coded = dq.passage_question(list(self.day.passages))
++            picked = self.step("passage", coded.question, coded.values)
++            if picked.key == dq.NONE_KEY:
++                raise DeskStop("Je ne sais pas quel passage réécrire. Commente le passage lui-même.")
++            number = int(picked.value)
++        self.rewrite(number, "")
++
++    def rewrite(self, number: int, correction: str) -> None:
++        before = self.day.passage(number)
++        if before is None:
++            raise DeskStop("Ce passage n'existe plus.")
++        after = desk_writer.write_passage(self.db, self.day.world_id, passage=before, comment=self.comment.body,
++                                          correction=correction)
++        fresh = desk_writer.new_names(after, before, self.comment.body, correction, self.narrative)
++        self.propose("passage", f"Passage {number} réécrit", {"number": number, "text": after}, before_text=before,
++                     after_text=after, passage_number=number,
++                     note="Nom qui n'était pas dans le récit : " + ", ".join(fresh) if fresh else None)
++
++    def _fact(self, entity_id: str) -> Optional[str]:
++        """The fact the comment is about, or None."""
++        candidates = fact_candidates(self.db, entity_id)
++        if len(candidates) > dq.MAX_CANDIDATES:
++            facet = self._facet({self.db.get(Fact, c.value).facet for c in candidates})
++            candidates = fact_candidates(self.db, entity_id, facet)
++        if not candidates:
++            return None
++        coded = dq.fact_question(candidates)
++        picked = self.step("fait", coded.question, coded.values)
++        return None if picked.key == dq.NONE_KEY else picked.value
++
++    def _facet(self, present: Optional[set[str]] = None) -> str:
++        coded = dq.facet_question(facet_candidates(present))
++        picked = self.step("facette", coded.question, coded.values)
++        if picked.key == dq.NONE_KEY:
++            raise DeskStop("Je ne sais pas ranger cette information sur la fiche.")
++        return picked.value
++
++    def fact_change(self) -> str:
++        entity_id = self.entity("fiche").value
++        fact_id = self._fact(entity_id)
++        return self._rewrite_fact(entity_id, fact_id) if fact_id else self._add_fact(entity_id)
++
++    def fact_add(self) -> str:
++        picked = self.entity("fiche", world=True)
++        if picked.value != WORLD_VALUE:
++            return self._add_fact(picked.value)
++        after = self._write_fact(self.day.world_name, "Information connue de tous", None)
++        self.propose("fait_ajouter", f"Fait connu de tous dans {self.day.world_name}",
++                     {"entity_id": None, "facet": "information", "content": after}, after_text=after)
++        return after
++
++    def _write_fact(self, entity: str, facet: str, before: Optional[str]) -> str:
++        return desk_writer.write_fact(self.db, self.day.world_id, entity=entity, facet=facet, before=before,
++                                      comment=self.comment.body, passage=self.passage or self.narrative)
++
++    def _rewrite_fact(self, entity_id: str, fact_id: str) -> str:
++        fact, name = self.db.get(Fact, fact_id), self.name_of(entity_id)
++        label, before = FACETS[fact.facet].label, fact_text(self.db, fact)
++        after = self._write_fact(name, label, before)
++        self.propose("fait_modifier", f"{name} — {label}", {"fact_id": fact_id, "content": after},
++                     before_text=before, after_text=after)
++        return f"{name}, {label} : {after}"
++
++    def _add_fact(self, entity_id: str) -> str:
++        facet = self._facet()
++        spec, name = FACETS[facet], self.name_of(entity_id)
++        if spec.granularity == "bloc":
++            held = fact_candidates(self.db, entity_id, facet)
++            if held:
++                return self._rewrite_fact(entity_id, held[0].value)
++        after = self._write_fact(name, spec.label, None)
++        self.propose("fait_ajouter", f"{name} — {spec.label}",
++                     {"entity_id": entity_id, "facet": facet, "content": after}, after_text=after)
++        return f"{name}, {spec.label} : {after}"
++
++    def fact_remove(self) -> str:
++        entity_id = self.entity("fiche").value
++        name, fact_id = self.name_of(entity_id), self._fact(entity_id)
++        if fact_id is None:
++            raise DeskStop(NO_FACT.format(name=name))
++        fact = self.db.get(Fact, fact_id)
++        before = fact_text(self.db, fact)
++        self.propose("fait_retirer", f"{name} — {FACETS[fact.facet].label}", {"fact_id": fact_id}, before_text=before)
++        return f"{name} : « {before} » n'est plus vrai"
++
++    def rename(self) -> str:
++        entity_id = self.entity("fiche").value
++        before = self.name_of(entity_id)
++        after = desk_writer.write_name(self.db, self.day.world_id, entity=before, comment=self.comment.body)
++        if name_taken(self.db, self.day.world_id, after, entity_id):
++            raise DeskStop(NAME_TAKEN.format(name=after))
++        self.propose("renommer", f"{before} devient {after}", {"entity_id": entity_id, "name": after},
++                     before_text=before, after_text=after)
++        return f"{before} s'appelle {after}"
++
++    def relation(self) -> str:
++        who = self.entity("qui", types=FEELING_TYPES, asking="Qui ressent quelque chose ?").value
++        toward = self.entity("envers", types=FEELING_TYPES, exclude=(who,), asking="Envers qui ?").value
++        feeling = self.step("sentiment", dq.relation_question())
++        force = self.step("force", dq.intensity_question())
++        value, label = INTENSITY_LABELS_FR[force.key]
++        after = f"{feeling.label}, {label.lower()}"
++        self.propose("relation", f"{self.name_of(who)} envers {self.name_of(toward)}",
++                     {"entity_a_id": who, "entity_b_id": toward, "type": feeling.key, "intensity": value},
++                     after_text=after)
++        return f"{self.name_of(who)} envers {self.name_of(toward)} : {after}"
++
++    def character_new(self) -> str:
++        """A fiche for one of the day's unnamed people when the comment is
++        about one -- his germ is then closed with it -- or for someone new."""
++        mutation_id = self._person() if self.day.germs else None
++        brief = f"Nouveau personnage : {self.comment.body}\nDans le récit : « {self.passage or self.narrative} »"
++        propose_character(
++            self.jdb, self.day, self.draft_character(brief), comment_id=self.comment.id, mutation_id=mutation_id,
++            location_id=germ_place(self.db, mutation_id) or self.day.location_id)
++        return ""
++
++    def _person(self) -> Optional[str]:
++        coded = dq.germ_question([dq.Candidate(mid, name) for mid, name in self.day.germs])
++        picked = self.step("personne", coded.question, coded.values)
++        return None if picked.key == dq.NONE_KEY else picked.value
++
++    def character_attach(self) -> str:
++        mutation_id = self._person()
++        if mutation_id is None:
++            raise DeskStop(NO_PERSON)
++        target = self.entity("fiche", types=("character",), exclude=(self.day.character_id,),
++                             asking="Quelle fiche existante est cette personne ?").value
++        name, germ = self.name_of(target), dict(self.day.germs)[mutation_id]
++        self.propose("personnage_rattacher", f"« {germ} » est {name}",
++                     {"mutation_id": mutation_id, "entity_id": target}, before_text=germ, after_text=name)
++        return f"« {germ} » est {name}"
++
++    # --- the chain ------------------------------------------------------------
++
++    def run(self) -> None:
++        kind = self.step("sorte", dq.kind_question(bool(self.day.germs))).key
++        if kind == OUT_OF_LIST:
++            card = desk_writer.write_card_text(self.db, self.day.world_id, comment=self.comment.body,
++                                               passage=self.passage or self.narrative)
++            _journal.write_card(self.jdb, comment=self.comment, nature="nouvelle_sorte", understood=card["compris"],
++                                reason=card["pourquoi"], imagined_kind=card["sorte"])
++            return
++        if kind == "passage":
++            self.passage_kind()
++            return
++        correction = {
++            "fait_modifier": self.fact_change, "fait_ajouter": self.fact_add, "fait_retirer": self.fact_remove,
++            "renommer": self.rename, "relation": self.relation, "personnage_creer": self.character_new,
++            "personnage_rattacher": self.character_attach,
++        }[kind]()
++        if not correction or self.comment.passage_number is None:
++            return
++        self.understood["correction"] = correction
++        stale = self.step("recit", dq.narrative_question(), ask=False).key == dq.YES
++        if stale or (self.kept["recit"].confidence or 0.0) < CONFIDENCE_FLOOR:
++            self.rewrite(self.comment.passage_number, correction)
++
++
++def name_taken(db: Session, world_id: str, name: str, entity_id: Optional[str] = None) -> bool:
++    """An active entity of the world, other than `entity_id`, has this name."""
++    folded = name.strip().casefold()
++    return any(e.id != entity_id and e.name.strip().casefold() == folded for e in db.exec(
++        select(Entity).where(Entity.world_id == world_id, Entity.status == "active")).all())
++
++
++def character_summary(draft: dict) -> str:
++    """The drafted fiche in a few lines, for the proposal."""
++    facets, goals = draft.get("facets") or {}, (draft["public"].get("goals") or {})
++    lines = [facets.get("description"), facets.get("physique"), " ".join(facets.get("histoire") or []),
++             f"But : {goals['long']}" if goals.get("long") else None]
++    return "\n".join(line.strip() for line in lines if isinstance(line, str) and line.strip()) or "(fiche sans texte)"
++
++
++def propose_character(jdb: Session, day: DeskDay, answer: dict, *, comment_id: Optional[str] = None,
++                      mutation_id: Optional[str] = None, location_id: Optional[str] = None) -> DeskProposal:
++    """The proposal of a drafted character (`{"ok", "draft", "error"}`),
++    from a comment or from one of the day's germs."""
++    if not answer.get("ok"):
++        raise DeskStop(f"La fiche n'a pas pu être écrite : {answer.get('error')}")
++    draft = answer["draft"]
++    name = (draft["public"].get("name") or "").strip()
++    if not name:
++        raise DeskStop("La fiche n'a pas pu être écrite : elle n'a pas de nom.")
++    return _journal.write_proposal(
++        jdb, world_ref=day.world_id, batch_ref=day.batch_id, kind="personnage_creer", title=f"Nouvelle fiche : {name}",
++        payload={"draft": draft, "mutation_id": mutation_id, "location_id": location_id}, comment_id=comment_id,
++        after_text=character_summary(draft))
++
++
++def run_comment(db: Session, jdb: Session, comment: DeskComment, day: DeskDay, draft_character: DraftCharacter) -> None:
++    """Read the comment as far as it goes and set its status; commits the
++    journal. A proposal already made is kept when a later step fails."""
++    from .decision_client import DecisionError
++    from .llm_parse import LlmParseError
++    from .ollama_client import OllamaError
++
++    try:
++        _Run(db, jdb, comment, day, draft_character).run()
++        _journal.set_comment_status(jdb, comment, "ready")
++    except _Asked:
++        _journal.set_comment_status(jdb, comment, "question")
++    except DeskStop as exc:
++        _journal.set_comment_status(jdb, comment, "failed", str(exc))
++    except OllamaError as exc:
++        _journal.set_comment_status(jdb, comment, "failed", f"Le modèle local n'a pas répondu : {exc}")
++    except (DecisionError, LlmParseError) as exc:
++        _journal.set_comment_status(jdb, comment, "failed", f"Réponse illisible du modèle ({exc}). Relance.")
++    jdb.commit()
+diff --git a/src/world_engine/desk_day.py b/src/world_engine/desk_day.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..15210c48926d7a42f7e7951ab5dffda4fd558264
+--- /dev/null
++++ b/src/world_engine/desk_day.py
+@@ -0,0 +1,111 @@
++"""The day the desk reads: its passages as corrected, its people, its open germs, and the fiches a comment may be about (TICKET-0133).
++
++Reads only. The world and the character come from the day, as the caller
++resolved it; no active world is read here.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Optional
++
++from sqlmodel import Session, select
++
++from .atelier_reads import passages
++from .desk_questions import MAX_CANDIDATES, Candidate
++from .desk_reads import corrected_passages
++from .facet_reads import facts_of
++from .facets import DESCRIPTIVE_FACETS, FACETS
++from .lore_write_draft import named_entity_ids
++from .models import Batch, Character, Entity, PassPlay, ProposedMutation, World
++from .writes.pipeline import read_latest_resolution
++
++TYPE_LABELS_FR: dict[str, str] = {"character": "personne", "location": "lieu", "faction": "faction", "item": "objet"}
++FACT_FACETS: tuple[str, ...] = tuple(name for name in FACETS if name in DESCRIPTIVE_FACETS)
++
++
++@dataclass(frozen=True)
++class DeskDay:
++    world_id: str
++    world_name: str
++    character_id: str
++    character_name: str
++    batch_id: str
++    day_number: int
++    passages: tuple[str, ...]            # corrections included, in order
++    entity_ids: tuple[str, ...]          # the day's fact sheet: persons, then places
++    germs: tuple[tuple[str, str], ...]   # (mutation id, name), the open person germs
++    location_id: Optional[str]           # where the character is
++
++    def passage(self, number: Optional[int]) -> Optional[str]:
++        return self.passages[number - 1] if number is not None and 1 <= number <= len(self.passages) else None
++
++
++def open_germs(db: Session, pass_play_id: str) -> list[ProposedMutation]:
++    """The day's `entity_creation` rows not yet realized nor rejected."""
++    return list(db.exec(
++        select(ProposedMutation)
++        .where(ProposedMutation.pass_play_id == pass_play_id, ProposedMutation.mutation_type == "entity_creation",
++               ProposedMutation.status.in_(("proposed", "approved")))
++        .order_by(ProposedMutation.proposed_at, ProposedMutation.id)
++    ).all())
++
++
++def germ_name(mutation: ProposedMutation) -> str:
++    payload = mutation.payload if isinstance(mutation.payload, dict) else {}
++    return str(payload.get("name") or "").strip() or "personne sans nom"
++
++
++def germ_place(db: Session, mutation_id: Optional[str]) -> Optional[str]:
++    """Where the day met this person, or None."""
++    mutation = db.get(ProposedMutation, mutation_id) if mutation_id else None
++    payload = mutation.payload if mutation is not None and isinstance(mutation.payload, dict) else {}
++    return payload.get("candidate_location_id")
++
++
++def desk_day(db: Session, jdb: Session, pass_play: PassPlay) -> DeskDay:
++    batch = db.get(Batch, pass_play.batch_id)
++    character = db.get(Character, pass_play.character_id)
++    sheet = (read_latest_resolution(pass_play) or {}).get("fact_sheet") or {}
++    refs = [r["id"] for key in ("npcs", "locations") for r in sheet.get(key, [])]
++    current = corrected_passages(jdb, batch.id, passages(batch.final_result))
++    return DeskDay(
++        world_id=character.world_id, world_name=db.get(World, character.world_id).name,
++        character_id=character.id, character_name=db.get(Entity, character.id).name,
++        batch_id=batch.id, day_number=batch.day_number, passages=tuple(p["text"] for p in current),
++        entity_ids=tuple(dict.fromkeys(refs)),
++        germs=tuple((m.id, germ_name(m)) for m in open_germs(db, pass_play.id)),
++        location_id=character.current_location_id,
++    )
++
++
++def entity_candidates(db: Session, day: DeskDay, comment: str, passage: Optional[str],
++                      types: tuple[str, ...] = tuple(TYPE_LABELS_FR), exclude: tuple[str, ...] = ()) -> list[Candidate]:
++    """The fiches a comment may be about, the likeliest first: those it
++    names, those its passage (or the whole narrative) names, the day's, the
++    character, his place, then the world's factions."""
++    text = passage if passage is not None else "\n\n".join(day.passages)
++    character = db.get(Character, day.character_id)
++    factions = db.exec(select(Entity.id).where(
++        Entity.world_id == day.world_id, Entity.type == "faction", Entity.status == "active").order_by(Entity.name)).all()
++    ordered = [*named_entity_ids(db, day.world_id, comment), *named_entity_ids(db, day.world_id, text),
++               *day.entity_ids, day.character_id, character.current_location_id, *factions]
++    out: list[Candidate] = []
++    for entity_id in dict.fromkeys(i for i in ordered if i and i not in exclude):
++        entity = db.get(Entity, entity_id)
++        if entity is None or entity.status != "active" or entity.world_id != day.world_id or entity.type not in types:
++            continue
++        out.append(Candidate(entity.id, f"{entity.name} ({TYPE_LABELS_FR[entity.type]})"))
++    return out[:MAX_CANDIDATES - 1]
++
++
++def fact_candidates(db: Session, entity_id: str, facet: Optional[str] = None) -> list[Candidate]:
++    """The descriptive facts of a fiche, « Facette : texte » (creator-only
++    facts excluded, `facet_reads`)."""
++    rows = facts_of(db, entity_id=entity_id, facets=(facet,) if facet else FACT_FACETS)
++    return [Candidate(r.fact_id, f"{FACETS[r.facet].label} : {r.content}") for r in rows]
++
++
++def facet_candidates(present: Optional[set[str]] = None) -> list[Candidate]:
++    return [Candidate(name, f"{FACETS[name].label}. {FACETS[name].description}")
++            for name in FACT_FACETS if present is None or name in present]
+diff --git a/src/world_engine/desk_reads.py b/src/world_engine/desk_reads.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..da021743cd97d0aeaa8be8c9ee063746bafb61bd
+--- /dev/null
++++ b/src/world_engine/desk_reads.py
+@@ -0,0 +1,100 @@
++"""What the desk shows: a day's thread, its passages as corrected, and the « Suivi » cards (TICKET-0133).
++
++Reads of the journal only, and never `desk_proposal.payload` (INV-20).
++"""
++
++from __future__ import annotations
++
++from typing import Optional
++
++from sqlmodel import Session, select
++
++from .desk_kinds import KIND_BY_KEY
++from .models.journal import DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal
++
++STEP_LABELS_FR: dict[str, str] = {
++    "sorte": "Correction", "passage": "Passage", "fiche": "Fiche", "facette": "Sorte d'information", "fait": "Fait",
++    "recit": "Passage à réécrire", "qui": "Qui ressent", "envers": "Envers", "sentiment": "Sentiment", "force": "Force",
++    "personne": "Personne de la journée",
++}
++
++
++def corrected_passages(jdb: Session, batch_ref: str, passages: list[str]) -> list[dict]:
++    """`{number, text, original}` per passage: the last accepted rewrite of
++    each number, `original` None while untouched."""
++    rows = jdb.exec(
++        select(DeskProposal)
++        .where(DeskProposal.batch_ref == batch_ref, DeskProposal.kind == "passage", DeskProposal.status == "accepted")
++        .order_by(DeskProposal.decided_at, DeskProposal.id)
++    ).all()
++    latest = {row.passage_number: row.after_text for row in rows}
++    return [{"number": n, "text": latest.get(n) or text, "original": text if latest.get(n) else None}
++            for n, text in enumerate(passages, start=1)]
++
++
++def corrected_text(passages: list[dict]) -> Optional[str]:
++    """The narrative to publish, or None when nothing was rewritten."""
++    if all(p["original"] is None for p in passages):
++        return None
++    return "\n\n".join(p["text"] for p in passages)
++
++
++def proposal_dict(row: DeskProposal) -> dict:
++    return {
++        "id": row.id, "kind": row.kind, "kind_label": KIND_BY_KEY[row.kind].label, "title": row.title,
++        "before": row.before_text, "after": row.after_text, "note": row.note, "status": row.status, "error": row.error,
++        "passage_number": row.passage_number,
++    }
++
++
++def _question_dict(jdb: Session, decision: DeskDecision) -> dict:
++    options = jdb.exec(select(DeskOption).where(DeskOption.decision_id == decision.id).order_by(DeskOption.rank)).all()
++    return {"id": decision.id, "text": decision.question,
++            "options": [{"id": o.id, "label": o.label} for o in options]}
++
++
++def comment_dict(jdb: Session, comment: DeskComment) -> dict:
++    decisions = jdb.exec(select(DeskDecision).where(DeskDecision.comment_id == comment.id)
++                         .order_by(DeskDecision.created_at, DeskDecision.id)).all()
++    waiting = next((d for d in decisions if d.key is None), None)
++    proposals = jdb.exec(select(DeskProposal).where(DeskProposal.comment_id == comment.id)
++                         .order_by(DeskProposal.created_at, DeskProposal.id)).all()
++    carded = jdb.exec(select(DeskCard.id).where(DeskCard.comment_id == comment.id)).first()
++    return {
++        "id": comment.id, "passage_number": comment.passage_number, "body": comment.body, "status": comment.status,
++        "error": comment.error,
++        "understood": [{"step": STEP_LABELS_FR.get(d.step, d.step), "label": d.label, "by": d.decided_by}
++                       for d in decisions if d.key is not None and d.label],
++        "question": _question_dict(jdb, waiting) if waiting is not None else None,
++        "proposals": [proposal_dict(p) for p in proposals],
++        "sent_to_suivi": carded is not None,
++    }
++
++
++def thread(jdb: Session, batch_ref: str) -> list[dict]:
++    """The day's comments, oldest first."""
++    rows = jdb.exec(select(DeskComment).where(DeskComment.batch_ref == batch_ref)
++                    .order_by(DeskComment.created_at, DeskComment.id)).all()
++    return [comment_dict(jdb, row) for row in rows]
++
++
++def undecided(jdb: Session, batch_ref: str) -> int:
++    """The day's proposals the creator has not answered."""
++    return len(jdb.exec(select(DeskProposal.id).where(
++        DeskProposal.batch_ref == batch_ref, DeskProposal.status.in_(("proposed", "applying")))).all())
++
++
++def card_dict(card: DeskCard) -> dict:
++    return {
++        "id": card.id, "nature": card.nature, "status": card.status, "world_name": card.world_name,
++        "character_name": card.character_name, "day_number": card.day_number, "passage_text": card.passage_text,
++        "request": card.request, "understood": card.understood, "reason": card.reason,
++        "imagined_kind": card.imagined_kind, "ticket_text": card.ticket_text,
++        "created_at": card.created_at.isoformat(),
++    }
++
++
++def cards(jdb: Session) -> list[dict]:
++    """Every card: the open ones first, then the answered, newest first."""
++    rows = jdb.exec(select(DeskCard).order_by(DeskCard.created_at.desc(), DeskCard.id)).all()
++    return [card_dict(c) for c in sorted(rows, key=lambda c: c.status != "ouverte")]
+diff --git a/src/world_engine/desk_writer.py b/src/world_engine/desk_writer.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3afce7b1ae983ae83316ffdbe967704d963a1f3
+--- /dev/null
++++ b/src/world_engine/desk_writer.py
+@@ -0,0 +1,78 @@
++"""The desk's words: the passage, the fact, the name and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
++
++Each function is one `prompt_call.call_json` on its own usage, its answer
++checked by code; a wrong shape raises `LlmParseError`. Nothing is written.
++"""
++
++from __future__ import annotations
++
++import re
++from typing import Optional
++
++from sqlmodel import Session
++
++from . import prompt_call
++from .day_narration_guard import extract_names
++from .desk_kinds import DESK_KINDS
++from .llm_parse import LlmParseError
++from .lore_resolve import normalize_surface
++from .ollama_client import chat
++
++MAX_NAME_CHARS = 80
++_MARKER = re.compile(r"^\s*(\[[^\[\]]*\])\s*")
++_BLANK_LINES = re.compile(r"\n\s*\n+")
++
++
++def _text(parsed: dict, key: str, usage: str) -> str:
++    value = parsed.get(key)
++    if not isinstance(value, str) or not value.strip():
++        raise LlmParseError(f"{usage}: « {key} » est vide")
++    return value.strip()
++
++
++def clean_passage(written: str, original: str) -> str:
++    """One passage, never two: blank lines folded, brackets dropped, and the
++    original's band marker put back by code."""
++    body = _BLANK_LINES.sub("\n", written.replace("[", "").replace("]", "")).strip()
++    if not body:
++        raise LlmParseError("desk_passage: « texte » est vide")
++    marker = _MARKER.match(original)
++    return f"{marker.group(1)} {body}" if marker else body
++
++
++def new_names(written: str, *known: str) -> list[str]:
++    """Names the rewrite uses that none of the `known` texts holds."""
++    words = set(normalize_surface(" ".join(known)).split())
++    return sorted(n for n in extract_names(written) if not set(normalize_surface(n).split()) <= words)
++
++
++def write_passage(db: Session, world_id: str, *, passage: str, comment: str, correction: str) -> str:
++    parsed = prompt_call.call_json(db, "desk_passage", {
++        "passage": _MARKER.sub("", passage), "comment": comment, "correction": correction or "(aucune)",
++    }, None, chat, world_id=world_id)
++    return clean_passage(_text(parsed, "texte", "desk_passage"), passage)
++
++
++def write_fact(db: Session, world_id: str, *, entity: str, facet: str, before: Optional[str], comment: str,
++               passage: str) -> str:
++    parsed = prompt_call.call_json(db, "desk_fact", {
++        "entity": entity, "facet": facet, "before": before or "(rien d'écrit)", "comment": comment, "passage": passage,
++    }, None, chat, world_id=world_id)
++    return " ".join(_text(parsed, "texte", "desk_fact").split())
++
++
++def write_name(db: Session, world_id: str, *, entity: str, comment: str) -> str:
++    """The new name; it must be in the comment, as the creator wrote it."""
++    parsed = prompt_call.call_json(db, "desk_name", {"entity": entity, "comment": comment}, None, chat,
++                                   world_id=world_id)
++    name = " ".join(_text(parsed, "nom", "desk_name").split())
++    if len(name) > MAX_NAME_CHARS or normalize_surface(name) not in normalize_surface(comment):
++        raise LlmParseError("desk_name: le nom rendu n'est pas dans le commentaire")
++    return name
++
++
++def write_card_text(db: Session, world_id: str, *, comment: str, passage: str) -> dict[str, str]:
++    parsed = prompt_call.call_json(db, "desk_card", {
++        "comment": comment, "passage": passage, "kinds": "\n".join(f"- {k.label}" for k in DESK_KINDS),
++    }, None, chat, world_id=world_id)
++    return {key: _text(parsed, key, "desk_card") for key in ("compris", "pourquoi", "sorte")}
+diff --git a/src/world_engine/prompt_registry.py b/src/world_engine/prompt_registry.py
+index 69d2366ce7070639a1a6ead993848cec6fd95daf..7bf616baa022ea5ce701151d4ffa0929efd426b6 100644
+--- a/src/world_engine/prompt_registry.py
++++ b/src/world_engine/prompt_registry.py
+@@ -27,7 +27,7 @@ way would cycle).
+ 
+ `premise` (TICKET-0124, C1) -- the regime in which the world premise reaches
+ this usage's text: `creator`, `player`, or `none` with its reason.
+-`world_premise.fill` reads it; a check holds the 47 entries to the partition.
++`world_premise.fill` reads it; a check holds the 54 entries to the partition.
+ """
+ 
+ from __future__ import annotations
+@@ -391,6 +391,49 @@ PROMPT_REGISTRY: dict[str, PromptSpec] = {
+         default_model=_author_model,
+         premise="player",
+     ),
++    "desk_decision": PromptSpec(
++        surface="authoring",
++        world_scoped=False,
++        dry_run_capable=False,
++        call_sites=("src/world_engine/desk_agent.py:run_comment",),
++        default_model=_author_model,
++        premise="none",
++        premise_reason="Chooses in a closed list.",
++    ),
++    "desk_passage": PromptSpec(
++        surface="authoring",
++        world_scoped=False,
++        dry_run_capable=False,
++        call_sites=("src/world_engine/desk_writer.py:write_passage",),
++        default_model=_author_model,
++        premise="player",
++    ),
++    "desk_fact": PromptSpec(
++        surface="authoring",
++        world_scoped=False,
++        dry_run_capable=False,
++        call_sites=("src/world_engine/desk_writer.py:write_fact",),
++        default_model=_author_model,
++        premise="creator",
++    ),
++    "desk_name": PromptSpec(
++        surface="authoring",
++        world_scoped=False,
++        dry_run_capable=False,
++        call_sites=("src/world_engine/desk_writer.py:write_name",),
++        default_model=_author_model,
++        premise="none",
++        premise_reason="Copies a name out of the comment.",
++    ),
++    "desk_card": PromptSpec(
++        surface="authoring",
++        world_scoped=False,
++        dry_run_capable=False,
++        call_sites=("src/world_engine/desk_writer.py:write_card_text",),
++        default_model=_author_model,
++        premise="none",
++        premise_reason="Describes a request about the tool itself.",
++    ),
+     "world_tick": PromptSpec(
+         surface="play",
+         world_scoped=False,
+diff --git a/tooling/verify/checks/desk_agent.py b/tooling/verify/checks/desk_agent.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a8a201e6e031f55e5bda81868b1856a79b48e1a
+--- /dev/null
++++ b/tooling/verify/checks/desk_agent.py
+@@ -0,0 +1,355 @@
++"""G1 check for TICKET-0133 (BRIEF-0133-C) -- the desk reads a comment as closed choices, asks the creator on a doubt, proposes and never applies (INV-74).
++
++The model is a script: each expected answer is an option's code, or a word
++of its label; `?` before it means « hésite ». A script not used to its last
++answer, or one that runs out, fails.
++
++DA1 -- the chain, kind by kind, on one day of world « Aestia »: each of the
++   eight kinds gives exactly its proposals (kind, before, after), with the
++   passage's rewrite after « oui » and none after « non »; a `bloc` facet
++   already written turns an addition into a change; a person of the day is
++   taken as the new character's germ.
++DA2 -- the doubt (O1). A hesitant `sorte` stops the run: status `question`,
++   no proposal, the options ranked, the first two being the model's. The
++   creator's answer is kept, not asked again, and the run goes to its end. A
++   hesitant `recit` never asks: it proposes.
++DA3 -- outside the list: one `nouvelle_sorte` card with the model's three
++   texts, no proposal.
++DA4 -- failures end on the comment: no fiche, a name absent from the
++   comment, a name already taken, an unreadable answer, Ollama down -- status
++   `failed` with a reason; the proposal made before a failed rewrite stays.
++DA5 -- the passage: one block, the band marker put back by code, a name the
++   narrative did not hold is noted.
++DA6 -- nothing but the journal. Over every case above, each table of the
++   world's database keeps its row count and its rows' content; (AST) no
++   `desk_*.py` module of the package writes, flushes or commits on `db`.
++
++Fresh temp databases; no Ollama. `desk_apply.py` imports this
++fixture, `desk_cards.py` its paths.
++"""
++from __future__ import annotations
++
++import ast
++import json
++import os
++import pathlib
++import sys
++import tempfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++PKG = ROOT / "src" / "world_engine"
++
++FAILURES: list[str] = []
++SCRIPT: list = []
++P1 = "[RÉUSSITE] Ailin attend, sa cape bleue sur l'épaule."
++P2 = "[ÉCHEC] Un garde ricane."
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++# --- the scripted model ----------------------------------------------------------
++
++def _chat(messages, model=None, format=None, options=None, **_kw):
++    if not SCRIPT:
++        raise AssertionError("the model was asked once too often: " + messages[1]["content"][-300:])
++    want = SCRIPT.pop(0)
++    if isinstance(want, Exception):
++        raise want
++    if not isinstance(format, dict):
++        if not isinstance(want, dict):
++            raise AssertionError(f"a text was asked where the script answers {want!r}")
++        return json.dumps(want)
++    keys = format["properties"]["choix"]["enum"]
++    sure = "hesite" if want.startswith("?") else "sur"
++    want = want.lstrip("?")
++    if want not in keys:
++        lines = [ln[2:] for ln in messages[1]["content"].splitlines() if ln.startswith("- ")]
++        want = next((ln.split(" : ", 1)[0] for ln in lines if want in ln), None)
++    if want not in keys:
++        raise AssertionError(f"no option for the script's answer among {keys}")
++    return json.dumps({"choix": want, "second": next(k for k in keys if k != want), "certitude": sure})
++
++
++def script(*answers) -> None:
++    SCRIPT[:] = answers
++
++
++# --- the fixture -----------------------------------------------------------------
++
++def fresh_engine():
++    os.environ["WORLD_ENGINE_DATABASE_URL"] = f"sqlite:///{pathlib.Path(tempfile.mkdtemp()) / 'check.db'}"
++    os.environ["WORLD_ENGINE_ENV"] = "test"
++    sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
++    from sqlmodel import SQLModel
++
++    import world_engine.models  # noqa: F401 -- registers every table
++    from world_engine import desk_writer, journal_db, ollama_client
++    from world_engine.db import engine
++
++    SQLModel.metadata.create_all(engine)
++    journal_db.ensure_journal()
++    ollama_client.chat = _chat
++    desk_writer.chat = _chat
++    return engine
++
++
++def entity(db, kind: str, name: str, **extension) -> str:
++    from world_engine.cockpit import crud
++
++    made = crud._create_entity_core(crud.EntityWriteBody(entity={"type": kind, "name": name}, extension=extension), db)
++    db.commit()
++    return made.id
++
++
++def add_fact(db, entity_id: str, facet: str, content: str) -> str:
++    from world_engine.writes import add_entity_fact
++
++    fact = add_entity_fact(db, entity_id=entity_id, facet=facet, content=content, created_by="creator_crud")
++    db.commit()
++    return fact.id
++
++
++def fixture(db) -> dict:
++    """World « Aestia »: Millys (player) and Ailin in the Atelier, a faction,
++    and one resolved day of two passages with two people without a fiche."""
++    import seed_pilot
++    from world_engine.cockpit.routes.day import _get_or_open_session
++    from world_engine.models import Batch, ProposedMutation, World
++    from world_engine.writes import write_batch, write_pass_play
++    from world_engine.writes.pipeline import write_pass_play_resolution
++
++    for entry in seed_pilot.DESK_PROMPT_HEADS:
++        seed_pilot.upsert_prompt_template(db, **entry)
++    world = World(name="Aestia", is_active=True)
++    db.add(world)
++    db.commit()
++    ids = {"world": world.id, "place": entity(db, "location", "Atelier")}
++    ids["pc"] = entity(db, "character", "Millys", character_type="player", current_location_id=ids["place"])
++    ids["ailin"] = entity(db, "character", "Ailin", character_type="npc", current_location_id=ids["place"])
++    ids["secte"] = entity(db, "faction", "Secte du Phoenix")
++    ids["cape"] = add_fact(db, ids["ailin"], "tenue", "Une cape bleue.")
++    ids["feu"] = add_fact(db, ids["ailin"], "aversion", "Elle a peur du feu.")
++    session = _get_or_open_session(world.id, db)
++    batch = write_batch(db, session_id=session.id, changed_by="creator")
++    db.add(batch)
++    db.flush()
++    day = write_pass_play(db, batch_id=batch.id, session_id=session.id, character_id=ids["pc"], declared_action="d")
++    write_pass_play_resolution(
++        db, pass_play=day, fact_sheet={"npcs": [{"id": ids["ailin"], "name": "Ailin"}], "locations": []},
++        prose="x", judge_verdict={})
++    day.status = "resolved"
++    db.add(day)
++    row = db.get(Batch, batch.id)
++    row.final_result = f"{P1}\n\n{P2}"
++    db.add(row)
++    for name in ("un garde", "un porteur"):
++        germ = ProposedMutation(
++            world_id=world.id, source_type="pass_play", pass_play_id=day.id, mutation_type="entity_creation",
++            payload={"entity_type": "character", "name": name, "concept": "c", "source_sentence": "s",
++                     "candidate_location_id": ids["place"]}, status="proposed", proposed_by="local_ai")
++        db.add(germ)
++        db.flush()
++        ids[name] = germ.id
++    db.commit()
++    ids["batch"], ids["day"] = batch.id, day.id
++    return ids
++
++
++def draft_character(_brief: str) -> dict:
++    return {"ok": True, "notes": [], "draft": {
++        "public": {"name": "Jorel", "physical_tier": 1, "faction_id": None, "goals": {"long": "Voir la mer", "shorts": []}},
++        "secret": {"knowledge": [], "shared_with": []},
++        "facets": {"description": "Un garde.", "physique": "Grand.", "histoire": [], "aversion": [], "creator_meta": ""},
++        "world": {"states": [], "links": [], "same_as": None, "to_create": []}}}
++
++
++def comment(db, jdb, ids: dict, text: str, number=1):
++    """Write a comment and run it; the script must be used up."""
++    from world_engine.desk_agent import run_comment
++    from world_engine.desk_day import desk_day
++    from world_engine.models import PassPlay
++    from world_engine.writes.journal import write_comment
++
++    day = desk_day(db, jdb, db.get(PassPlay, ids["day"]))
++    row = write_comment(jdb, world_ref=day.world_id, world_name=day.world_name, character_ref=day.character_id,
++                        character_name=day.character_name, batch_ref=day.batch_id, day_number=day.day_number, body=text,
++                        passage_number=number, passage_text=day.passage(number))
++    jdb.commit()
++    run_comment(db, jdb, row, day, draft_character)
++    if SCRIPT:
++        fail(f"« {text} »: the model was not asked for {SCRIPT}")
++        SCRIPT.clear()
++    return row
++
++
++def proposals(jdb, row) -> list:
++    from sqlmodel import select
++
++    from world_engine.models.journal import DeskProposal
++
++    return list(jdb.exec(select(DeskProposal).where(DeskProposal.comment_id == row.id)
++                         .order_by(DeskProposal.created_at, DeskProposal.id)).all())
++
++
++def _snapshot(engine) -> dict:
++    from sqlmodel import SQLModel
++
++    with engine.connect() as con:
++        return {name: sorted(map(repr, con.execute(table.select()).all()))
++                for name, table in SQLModel.metadata.tables.items()}
++
++
++# --- the rules -------------------------------------------------------------------
++
++def rule_da1(db, jdb, ids) -> None:
++    rewritten = {"texte": "Ailin attend, autrement."}
++    after = "[RÉUSSITE] Ailin attend, autrement."
++    cases = (
++        ("plus de détails", 1, ["passage", rewritten], [("passage", P1, after)]),
++        ("le garde est trop gentil", None, ["passage", "garde", {"texte": "Un garde crache."}],
++         [("passage", P2, "[ÉCHEC] Un garde crache.")]),
++        ("Sa cape est rouge", 1, ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "oui", rewritten],
++         [("fait_modifier", "Une cape bleue.", "Une cape rouge."), ("passage", P1, after)]),
++        ("elle porte aussi des gants", 1, ["fait_ajouter", "Ailin", "Tenue.", {"texte": "Une cape bleue, des gants."}, "non"],
++         [("fait_modifier", "Une cape bleue.", "Une cape bleue, des gants.")]),
++        ("elle est petite", 1, ["fait_ajouter", "Ailin", "Physique.", {"texte": "Petite."}, "non"],
++         [("fait_ajouter", None, "Petite.")]),
++        ("tout coûte cher", None, ["fait_ajouter", "Le monde", {"texte": "Tout coûte cher."}],
++         [("fait_ajouter", None, "Tout coûte cher.")]),
++        ("elle n'a pas peur du feu", 1, ["fait_retirer", "Ailin", "feu", "non"],
++         [("fait_retirer", "Elle a peur du feu.", None)]),
++        ("appelle-la Aylin", 1, ["renommer", "Ailin", {"nom": "Aylin"}, "non"], [("renommer", "Ailin", "Aylin")]),
++        ("elle craint Millys", 1, ["relation", "Ailin", "Millys", "fear", "forte", "non"],
++         [("relation", None, "Peur, forte")]),
++        ("ce garde mérite une fiche", 2, ["personnage_creer", "un garde"],
++         [("personnage_creer", None, "Un garde.\nGrand.\nBut : Voir la mer")]),
++        ("le garde c'est Ailin", 2, ["personnage_rattacher", "un garde", "Ailin", "non"],
++         [("personnage_rattacher", "un garde", "Ailin")]),
++    )
++    from world_engine.desk_kinds import DESK_KINDS
++
++    seen = set()
++    for text, number, answers, want in cases:
++        script(*answers)
++        row = comment(db, jdb, ids, text, number)
++        got = [(p.kind, p.before_text, p.after_text) for p in proposals(jdb, row)]
++        seen |= {p.kind for p in proposals(jdb, row)}
++        if row.status != "ready" or got != want:
++            fail(f"DA1: « {text} » -> {row.status} ({row.error}) {got}")
++        if answers[0] == "personnage_creer":
++            payload = proposals(jdb, row)[0].payload
++            if (payload["mutation_id"], payload["location_id"]) != (ids["un garde"], ids["place"]):
++                fail("DA1: the new character does not take the day's person")
++    if seen != {k.key for k in DESK_KINDS}:
++        fail(f"DA1: only {sorted(seen)} were proposed")
++
++
++def rule_da2(db, jdb, ids) -> None:
++    from sqlmodel import select
++
++    from world_engine.desk_agent import run_comment
++    from world_engine.desk_day import desk_day
++    from world_engine.models import PassPlay
++    from world_engine.models.journal import DeskDecision, DeskOption
++    from world_engine.writes.journal import answer_decision
++
++    script("?relation")
++    row = comment(db, jdb, ids, "appelle-la Aylin")
++    asked = jdb.exec(select(DeskDecision).where(DeskDecision.comment_id == row.id)).all()
++    if row.status != "question" or len(asked) != 1 or asked[0].key is not None or proposals(jdb, row):
++        fail(f"DA2: a doubt gives {row.status}, {len(asked)} decision(s)")
++        return
++    options = jdb.exec(select(DeskOption).where(DeskOption.decision_id == asked[0].id).order_by(DeskOption.rank)).all()
++    if len(options) != 9 or [o.key for o in options[:2]] != ["relation", "passage"]:
++        fail(f"DA2: the options are {[o.key for o in options]}")
++    answer_decision(jdb, asked[0], next(o for o in options if o.key == "renommer"))
++    jdb.commit()
++    script("Ailin", {"nom": "Aylin"}, "?non", {"texte": "Aylin attend."})
++    run_comment(db, jdb, row, desk_day(db, jdb, db.get(PassPlay, ids["day"])), draft_character)
++    got = [p.kind for p in proposals(jdb, row)]
++    if SCRIPT or row.status != "ready" or got != ["renommer", "passage"]:
++        fail(f"DA2: after her answer, {row.status} {got}, script left {SCRIPT}")
++    SCRIPT.clear()
++
++
++def rule_da3(db, jdb, ids) -> None:
++    from sqlmodel import select
++
++    from world_engine.models.journal import DeskCard
++
++    script("hors_liste", {"compris": "A", "pourquoi": "B", "sorte": "C"})
++    row = comment(db, jdb, ids, "c'est impossible à son niveau")
++    cards = jdb.exec(select(DeskCard).where(DeskCard.comment_id == row.id)).all()
++    got = [(c.nature, c.request, c.understood, c.reason, c.imagined_kind, c.status) for c in cards]
++    if got != [("nouvelle_sorte", row.body, "A", "B", "C", "ouverte")] or proposals(jdb, row) or row.status != "ready":
++        fail(f"DA3: outside the list -> {row.status}, {got}")
++
++
++def rule_da4(db, jdb, ids) -> None:
++    from world_engine.ollama_client import OllamaError
++
++    cases = (
++        ("qui ?", ["fait_modifier", "aucun"], 0),
++        ("appelle-la autrement", ["renommer", "Ailin", {"nom": "Zed"}], 0),
++        ("appelle-la Millys", ["renommer", "Ailin", {"nom": "Millys"}], 0),
++        ("sa cape est rouge", ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "oui", {"texte": " "}], 1),
++        ("ollama", [OllamaError("éteint")], 0),
++    )
++    for text, answers, kept in cases:
++        script(*answers)
++        row = comment(db, jdb, ids, text)
++        if row.status != "failed" or not (row.error or "").strip() or len(proposals(jdb, row)) != kept:
++            fail(f"DA4: « {text} » -> {row.status}, {row.error!r}, {len(proposals(jdb, row))} proposal(s)")
++
++
++def rule_da5(db, jdb, ids) -> None:
++    script("passage", {"texte": "[ÉCHEC] Elle attend.\n\nSorel la regarde."})
++    made = proposals(jdb, comment(db, jdb, ids, "ajoute quelqu'un"))[0]
++    if made.after_text != "[RÉUSSITE] ÉCHEC Elle attend.\nSorel la regarde." or "Sorel" not in (made.note or ""):
++        fail(f"DA5: the rewrite is {made.after_text!r}, noted {made.note!r}")
++
++
++def rule_da6(before: dict, after: dict) -> None:
++    if not before or before != after:
++        fail(f"DA6: reading comments changed {sorted(k for k in before if before[k] != after.get(k))}")
++    files = sorted(PKG.glob("desk_*.py"))
++    if len(files) < 6:
++        fail(f"DA6: {len(files)} desk module(s) read")
++    for path in files:
++        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
++            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
++                    and node.func.attr in ("add", "delete", "commit", "flush"):
++                if ast.unparse(node.func.value) in ("db", "self.db"):
++                    fail(f"DA6: {path.name}:{node.lineno} writes on db")
++
++
++def main() -> None:
++    try:
++        engine = fresh_engine()
++        from sqlmodel import Session
++
++        from world_engine.journal_db import open_journal
++
++        with Session(engine) as db, open_journal() as jdb:
++            ids = fixture(db)
++            before = _snapshot(engine)
++            for rule in (rule_da1, rule_da2, rule_da3, rule_da4, rule_da5):
++                try:
++                    rule(db, jdb, ids)
++                except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++                    fail(f"{rule.__name__} crashed: {exc!r}")
++                    SCRIPT.clear()
++            rule_da6(before, _snapshot(engine))
++    except Exception as exc:  # noqa: BLE001
++        fail(f"fixture crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        sys.exit(1)
++    print("PASS: desk_agent -- DA1-DA6: eight kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tooling/verify/checks/world_premise.py b/tooling/verify/checks/world_premise.py
+index 5c4b34e62a657c7a394eaabb8375d422d9056baf..14a6374f0a9a6d962fb47361ae3c34e31c9fb104 100644
+--- a/tooling/verify/checks/world_premise.py
++++ b/tooling/verify/checks/world_premise.py
+@@ -3,7 +3,7 @@
+ WP1 -- import. Every `PROMPT_REGISTRY` entry's `premise` is in
+    `world_premise.PREMISE_REGIMES`; its `premise_reason` is non-empty exactly
+    when `premise == "none"`; the keys of each regime equal this check's
+-   literal `CREATOR` (14), `PLAYER` (17) and `NONE` (18) tuples (C-03).
++   literal `CREATOR` (15), `PLAYER` (18) and `NONE` (21) tuples (C-03).
+ WP2 -- fixture. One active world `Aestia` (description, tone, two laws
+    through `write_world_laws`), skill systems `Magie` and `Alchimie`, four
+    states through `write_attribute_definition` (`Rang`, `Esprit lié`, the
+@@ -74,13 +74,14 @@ CREATOR = (
+     "entity_generation", "player_generation", "skill_catalogue", "npc_goal_generation",
+     "agenda_generation", "event_generation", "region_manifest", "room_batch_manifest",
+     "npc_link_pair", "lore_statement_questions", "lore_statement_to_proposal", "quest_subject",
+-    "quest_design", "quest_trial",
++    "quest_design", "quest_trial", "desk_fact",
+ )
+ PLAYER = (
+     "npc_dialogue", "npc_initiative_act", "player_narration", "mj_interpretation",
+     "mj_arbitration", "mj_establishment", "mj_gathering", "mj_initiative", "observation_intent",
+     "observation_narration", "world_tick", "world_tick_events", "day_plan", "day_narration",
+     "day_rewrite", "creation_subject", "creation_design",
++    "desk_passage",
+ )
+ NONE = (
+     "world_generation", "room_batch_coherence", "npc_link_coherence", "npc_batch_placement",
+@@ -88,6 +89,7 @@ NONE = (
+     "conversation_analysis", "overhearing_classification", "conversation_summary",
+     "day_extract_place", "day_extract_person", "day_extract_faction", "day_feasibility",
+     "day_reconcile", "day_plan_select", "day_mention_choice",
++    "desk_decision", "desk_name", "desk_card",
+ )
+ 
+ STAYS = frozenset({
+@@ -613,7 +615,7 @@ def main() -> int:
+         for msg in FAILURES:
+             print(f"FAIL: {msg}")
+         return 1
+-    print("PASS: world_premise -- 49 usages hold the 14/17/18 regime partition; the premise is "
++    print("PASS: world_premise -- 54 usages hold the 15/18/21 regime partition; the premise is "
+           "built per regime, the player regime carries no state or skill system, and "
+           "premised_prompt and call_json fill {world_premise} without touching the stored text; "
+           "34 render calls in 31 functions read through premised_prompt, 18 functions stay on "
