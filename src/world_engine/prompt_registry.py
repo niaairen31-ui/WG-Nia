@@ -27,7 +27,7 @@ way would cycle).
 
 `premise` (TICKET-0124, C1) -- the regime in which the world premise reaches
 this usage's text: `creator`, `player`, or `none` with its reason.
-`world_premise.fill` reads it; a check holds the 47 entries to the partition.
+`world_premise.fill` reads it; a check holds the 54 entries to the partition.
 """
 
 from __future__ import annotations
@@ -390,6 +390,49 @@ PROMPT_REGISTRY: dict[str, PromptSpec] = {
         call_sites=("src/world_engine/creation_designer.py:_design_call",),
         default_model=_author_model,
         premise="player",
+    ),
+    "desk_decision": PromptSpec(
+        surface="authoring",
+        world_scoped=False,
+        dry_run_capable=False,
+        call_sites=("src/world_engine/desk_agent.py:run_comment",),
+        default_model=_author_model,
+        premise="none",
+        premise_reason="Chooses in a closed list.",
+    ),
+    "desk_passage": PromptSpec(
+        surface="authoring",
+        world_scoped=False,
+        dry_run_capable=False,
+        call_sites=("src/world_engine/desk_writer.py:write_passage",),
+        default_model=_author_model,
+        premise="player",
+    ),
+    "desk_fact": PromptSpec(
+        surface="authoring",
+        world_scoped=False,
+        dry_run_capable=False,
+        call_sites=("src/world_engine/desk_writer.py:write_fact",),
+        default_model=_author_model,
+        premise="creator",
+    ),
+    "desk_name": PromptSpec(
+        surface="authoring",
+        world_scoped=False,
+        dry_run_capable=False,
+        call_sites=("src/world_engine/desk_writer.py:write_name",),
+        default_model=_author_model,
+        premise="none",
+        premise_reason="Copies a name out of the comment.",
+    ),
+    "desk_card": PromptSpec(
+        surface="authoring",
+        world_scoped=False,
+        dry_run_capable=False,
+        call_sites=("src/world_engine/desk_writer.py:write_card_text",),
+        default_model=_author_model,
+        premise="none",
+        premise_reason="Describes a request about the tool itself.",
     ),
     "world_tick": PromptSpec(
         surface="play",

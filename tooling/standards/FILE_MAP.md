@@ -41,6 +41,7 @@
 - `apply_ticket_0121_select_prompt.py` — One-shot, idempotent delivery of the TICKET-0121 plan-selection prompt update onto the live DB (BRIEF-0121-D, K1): the selection answers a third thing -- `route`, "plan" or "quest" -- when the declaration attaches to no open plan, and is called on every declaration (an empty plan list included).
 - `apply_ticket_0124_world_premise.py` — One-shot, idempotent delivery of the TICKET-0124 world premise onto the live DB (BRIEF-0124-D, P1): one new version per creator or player template, `{world_premise}` at the head of its current system text, the creator's own edits kept.
 - `apply_ticket_0126_designer_prompts.py` — One-shot, idempotent delivery of the TICKET-0126 character designer's prompt heads (creation_subject, creation_design) onto the live DB (BRIEF-0126-F).
+- `apply_ticket_0133_desk_prompts.py` — One-shot, idempotent delivery of the TICKET-0133 desk's prompt heads (desk_decision, desk_passage, desk_fact, desk_name, desk_card) onto the live DB (BRIEF-0133-C).
 - `backup.py` — Timestamped, rotated backup of the live world-engine database.
 - `bench_desk.py` — Bench the desk's decision models on labelled French comments: accuracy per step, time, and the confidence floor worth setting (TICKET-0133).
 - `cockpit.py` — Launch the World Engine Cockpit on 127.0.0.1:8000 (the sandbox on 8002).
@@ -186,8 +187,12 @@
 - `db.py` — Database engine and session management.
 - `debt_reads.py` — Debts: what the two surfaces read (TICKET-0110, BRIEF-0110-B, contract C-06).
 - `decision_client.py` — One closed choice asked to a model, its answer validated by code (TICKET-0133, the desk's decisions).
+- `desk_agent.py` — The desk's agent: it reads one comment as a chain of closed choices, then has the corrections written, as proposals only (TICKET-0133, C1, E1′, O1).
+- `desk_day.py` — The day the desk reads: its passages as corrected, its people, its open germs, and the fiches a comment may be about (TICKET-0133).
 - `desk_kinds.py` — The desk's closed list: every kind of correction the Atelier's agent may propose, and the confidence floor under which it asks the creator (TICKET-0133, C1, N1, O1).
 - `desk_questions.py` — The desk's questions: each decision as one closed choice, worded once for the agent and the bench (TICKET-0133, C1, O1).
+- `desk_reads.py` — What the desk shows: a day's thread, its passages as corrected, and the « Suivi » cards (TICKET-0133).
+- `desk_writer.py` — The desk's words: the passage, the fact, the name and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
 - `draft_world.py` — What a draft adds from its world -- the names it may cite, the fields it fills, and code's judgment of its answer (TICKET-0124, BRIEF-0124-G; A2, G2).
 - `encounters.py` — Encounter registry writer and reads (TICKET-0091, BRIEF-0091-C, C-07).
 - `entity_author.py` — AI entity-authoring assistant (NPC, Location) — BRIEF-24, BRIEF-25.
@@ -491,6 +496,7 @@
 - `day_schema.py` — G1 check for TICKET-0128 (BRIEF-0128-A) -- schema v2.34: the active player character, the day's pin, its publication and its failures.
 - `debts.py` — G1 check for TICKET-0110 -- debts and services.
 - `decisions_index.py` — Regenerate-and-diff gate: the committed DECISIONS_INDEX.md must equal a fresh regeneration from ARCHITECTURE_DECISIONS.md, and every header added since the grandfathered baseline must match the strict header pattern.
+- `desk_agent.py` — G1 check for TICKET-0133 (BRIEF-0133-C) -- the desk reads a comment as closed choices, asks the creator on a doubt, proposes and never applies (INV-74).
 - `desk_decisions.py` — G1 check for TICKET-0133 (BRIEF-0133-A) -- the desk's closed list, its questions and its decision client hold together, and the bench asks the same questions with nothing but Ollama.
 - `desk_journal.py` — G1 check for TICKET-0133 (BRIEF-0133-B) -- the desk journal is a file of its own that survives « Recopier », with its own schema, version and writers (INV-73).
 - `door_coverage.py` — G1 check for TICKET-0039 (BRIEF-0039-e) — door coverage invariant.
