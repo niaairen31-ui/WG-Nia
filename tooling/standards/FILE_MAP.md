@@ -185,6 +185,7 @@
 - `day_resolve.py` — Step resolution and the frozen fact sheet (TICKET-0075, BRIEF-0075-d — decisions B4-as-amended and T1; dice are Python, never a model — as corrected by BRIEF-0075-d-amendment-1, decision V1).
 - `day_rewrite.py` — The declaration rewrite (TICKET-0081, BRIEF-0081-b — decisions A2'/B2/J2).
 - `day_run_reads.py` — What the day's run looks like: its failures, what awaits publication, what a character may still declare (TICKET-0128).
+- `day_snapshot.py` — A copy of the sandbox's whole database before each stage of a day, and the way back to it (TICKET-0134, H1; INV-75).
 - `db.py` — Database engine and session management.
 - `debt_reads.py` — Debts: what the two surfaces read (TICKET-0110, BRIEF-0110-B, contract C-06).
 - `decision_client.py` — One closed choice asked to a model, its answer validated by code (TICKET-0133, the desk's decisions).
@@ -500,6 +501,7 @@
 - `day_rewrite.py` — Structural gate for the declaration rewrite (TICKET-0081, BRIEF-0081-b — decisions A2'/B2/J2).
 - `day_runs.py` — G1 check for TICKET-0128 (BRIEF-0128-E) -- a declared day runs in the background; every failure is written, listed, relaunched or abandoned.
 - `day_schema.py` — G1 check for TICKET-0128 (BRIEF-0128-A) -- schema v2.34: the active player character, the day's pin, its publication and its failures.
+- `day_snapshot.py` — G1 check for TICKET-0134 (BRIEF-0134-A) -- the sandbox's database is copied before each stage of a day and can be put back, in the sandbox only (INV-75).
 - `debts.py` — G1 check for TICKET-0110 -- debts and services.
 - `decisions_index.py` — Regenerate-and-diff gate: the committed DECISIONS_INDEX.md must equal a fresh regeneration from ARCHITECTURE_DECISIONS.md, and every header added since the grandfathered baseline must match the strict header pattern.
 - `desk_agent.py` — G1 check for TICKET-0133 (BRIEF-0133-C) -- the desk reads a comment as closed choices, asks the creator on a doubt, proposes and never applies (INV-74).

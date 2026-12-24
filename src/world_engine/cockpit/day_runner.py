@@ -4,8 +4,10 @@ A day module (INV-71): the world and the character come from the day.
 `cockpit/routes/day.py` is imported only inside `run_day`, never at module
 level (the routes import this module's `enqueue_day` through
 `day_declare`). Checks drive `run_day` synchronously and never start the
-thread. In the sandbox, a resolved day's proposals then apply themselves
-(`day_sandbox`, INV-72).
+thread. In the sandbox, the database is copied before each stage
+(`day_snapshot`, INV-75) and a resolved day's proposals then apply
+themselves (`day_sandbox`, INV-72). `no_day_running` holds the worker still
+while a snapshot is restored.
 """
 
 from __future__ import annotations
@@ -13,7 +15,8 @@ from __future__ import annotations
 import logging
 import queue
 import threading
-from typing import Optional
+from contextlib import contextmanager
+from typing import Iterator, Optional
 
 from fastapi import HTTPException
 from sqlmodel import Session, select
@@ -31,6 +34,22 @@ INTERRUPTED_REASON = "Interrompue : le serveur s'est arrêté pendant la journé
 _QUEUE: "queue.Queue[str]" = queue.Queue()
 _STATE: dict = {"running": None, "thread": None}
 _START_LOCK = threading.Lock()
+_RUN_LOCK = threading.Lock()  # held by the worker while it runs a day
+
+
+class DayRunning(RuntimeError):
+    """The worker is running a day."""
+
+
+@contextmanager
+def no_day_running() -> Iterator[None]:
+    """Hold the worker still; `DayRunning` when it is running a day."""
+    if not _RUN_LOCK.acquire(blocking=False):
+        raise DayRunning("Une journée est en calcul : attends qu'elle finisse.")
+    try:
+        yield
+    finally:
+        _RUN_LOCK.release()
 
 
 def failure_of(exc: BaseException) -> tuple[str, str]:
@@ -88,6 +107,19 @@ def _auto_apply(db: Session, pass_play_id: str) -> None:
         _log.exception("day_runner: auto-apply of day %s failed", pass_play_id)
 
 
+def _snapshot(batch_id: str, stage: str) -> None:
+    """The sandbox's copy before a stage; never a day failure: without it
+    the day only cannot be replayed."""
+    if not _dbmod.IS_SANDBOX:
+        return
+    from ..day_snapshot import take
+
+    try:
+        take(batch_id, stage)
+    except Exception:  # noqa: BLE001 -- the day runs all the same
+        _log.exception("day_runner: no %s snapshot of day %s", stage, batch_id)
+
+
 def run_day(batch_id: str) -> Optional[str]:
     """Plan then resolve one day; the failure code, or None on success or
     when there is nothing to run."""
@@ -104,11 +136,13 @@ def run_day(batch_id: str) -> Optional[str]:
             try:
                 if pass_play.status == "submitted":
                     stage = "plan"
+                    _snapshot(batch_id, stage)
                     _day.plan_day(batch_id, db)
                     db.expire_all()
                     pass_play = db.exec(select(PassPlay).where(PassPlay.batch_id == batch_id)).first()
                 if pass_play is not None and pass_play.status == "resolving":
                     stage = "resolve"
+                    _snapshot(batch_id, stage)
                     _day.resolve_day(batch_id, db)
                     resolved = True
             except Exception as exc:  # noqa: BLE001 -- B2: every failure is written
@@ -160,7 +194,8 @@ def _loop() -> None:
     while True:
         batch_id = _QUEUE.get()
         try:
-            run_day(batch_id)
+            with _RUN_LOCK:
+                run_day(batch_id)
         except Exception:  # noqa: BLE001 -- the worker never dies on one day
             _log.exception("day_runner: unexpected error on day %s", batch_id)
         finally:
