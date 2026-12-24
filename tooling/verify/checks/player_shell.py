@@ -36,6 +36,11 @@ PSH6 -- (TICKET-0127, BRIEF-0127-E) `perspective.svelte.js` holds
    `/api/joueur/personnage/savoir/resolve` and `/api/joueur/personnage?`;
    `WorldPage.svelte` holds `Mes savoirs`; a built asset under
    `src/world_engine/cockpit/static/assets` carries `Mes savoirs`.
+PSH7 -- (TICKET-0136, BRIEF-0136-A) the player shell scrolls: `shared.css`
+   clips `html, body`, so `JoueurApp.svelte` gives `:global(#app)` the three
+   declarations `flex: 1`, `min-height: 0` and `overflow-y: auto`, and the
+   stylesheet the built `jouer.html` links carries `#app` with
+   `overflow-y:auto`.
 
 A missing file, or a rule that collected nothing, is a FAILURE.
 """
@@ -242,8 +247,25 @@ def rule_psh6() -> None:
         fail("PSH6: no built asset carries « Mes savoirs »")
 
 
+def rule_psh7() -> None:
+    root = _read(JOUEUR / "JoueurApp.svelte")
+    if root is not None:
+        rule = re.search(r":global\(#app\)\s*\{([^}]*)\}", root)
+        held = {re.sub(r"\s+", "", d) for d in rule.group(1).split(";")} if rule else set()
+        for needle in ("flex:1", "min-height:0", "overflow-y:auto"):
+            if needle not in held:
+                fail(f"PSH7: JoueurApp.svelte's :global(#app) lacks {needle}")
+    page = _read(ASSETS.parent / "jouer.html")
+    if page is None:
+        return
+    linked = re.findall(r'href="/static/(assets/[^"]+\.css)"', page)
+    sheets = [_read(ASSETS.parent / name) or "" for name in linked]
+    if not any(re.search(r"#app\{[^}]*overflow-y:auto", sheet) for sheet in sheets):
+        fail("PSH7: no stylesheet linked by the built jouer.html lets #app scroll")
+
+
 def main() -> int:
-    for rule in (rule_psh1, rule_psh2, rule_psh3, rule_psh4, rule_psh5, rule_psh6):
+    for rule in (rule_psh1, rule_psh2, rule_psh3, rule_psh4, rule_psh5, rule_psh6, rule_psh7):
         try:
             rule()
         except Exception as exc:  # noqa: BLE001 -- fail-closed, reported below
@@ -255,7 +277,7 @@ def main() -> int:
     print("PASS: player_shell -- the Lore perspective tab is wired; "
           "the player shell calls only /api/joueur and imports nothing of the creator; "
           "the creation screen is wired to /api/joueur/creation and built; "
-          "a character's perspective is wired in Lore and « Mes savoirs » in /jouer")
+          "a character's perspective is wired in Lore and « Mes savoirs » in /jouer; the player shell scrolls")
     return 0
 
 

@@ -1,0 +1,88 @@
+diff --git a/frontend/src/joueur/JoueurApp.svelte b/frontend/src/joueur/JoueurApp.svelte
+index cd8a3dc..daf30b8 100644
+--- a/frontend/src/joueur/JoueurApp.svelte
++++ b/frontend/src/joueur/JoueurApp.svelte
+@@ -26,6 +26,9 @@
+ </main>
+ 
+ <style>
++  /* shared.css clips html and body (the cockpit scrolls inside its panels);
++     the player shell has no panel, so its root scrolls. */
++  :global(#app) { flex: 1; min-height: 0; overflow-y: auto; }
+   .joueur { max-width: 760px; margin: 0 auto; padding: 16px; }
+   .joueur-head { display: flex; justify-content: space-between; align-items: center; gap: 8px;
+     border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 12px; }
+diff --git a/tooling/standards/ARCHITECTURE_DECISIONS.md b/tooling/standards/ARCHITECTURE_DECISIONS.md
+index ad2a304..502f6da 100644
+--- a/tooling/standards/ARCHITECTURE_DECISIONS.md
++++ b/tooling/standards/ARCHITECTURE_DECISIONS.md
+@@ -21193,6 +21193,17 @@ Deferred to TICKET-0134: « Rejouer la journée », the `regle_manquante`
+ cards. To TICKET-0135: carrying the accepted corrections to prod; the
+ journal keeps what each one ran.
+ 
++## TICKET-0136 — The player shell scrolls (BRIEF-0136-a, no schema change)
++
++`shared.css` clips `html, body` (`overflow: hidden`): the cockpit scrolls
++inside its own panels. `/jouer` links the same file and had no scrolling
++element, so everything below the window's height was out of reach, the
++character creation's last fields and its button included. The player
++shell's root component now makes `#app` the scrolling element, in the
++player bundle only; `shared.css` and the cockpit are untouched. Rejected:
++relaxing `html, body` in `shared.css` (the cockpit's panels depend on it).
++Gate: `player_shell.py` PSH7.
++
+ ---
+ 
+ *Co-built with Claude, June 2026.*
+diff --git a/tooling/verify/checks/player_shell.py b/tooling/verify/checks/player_shell.py
+index 3d64680..ac5f04f 100644
+--- a/tooling/verify/checks/player_shell.py
++++ b/tooling/verify/checks/player_shell.py
+@@ -36,6 +36,11 @@ PSH6 -- (TICKET-0127, BRIEF-0127-E) `perspective.svelte.js` holds
+    `/api/joueur/personnage/savoir/resolve` and `/api/joueur/personnage?`;
+    `WorldPage.svelte` holds `Mes savoirs`; a built asset under
+    `src/world_engine/cockpit/static/assets` carries `Mes savoirs`.
++PSH7 -- (TICKET-0136, BRIEF-0136-A) the player shell scrolls: `shared.css`
++   clips `html, body`, so `JoueurApp.svelte` gives `:global(#app)` the three
++   declarations `flex: 1`, `min-height: 0` and `overflow-y: auto`, and the
++   stylesheet the built `jouer.html` links carries `#app` with
++   `overflow-y:auto`.
+ 
+ A missing file, or a rule that collected nothing, is a FAILURE.
+ """
+@@ -242,8 +247,25 @@ def rule_psh6() -> None:
+         fail("PSH6: no built asset carries « Mes savoirs »")
+ 
+ 
++def rule_psh7() -> None:
++    root = _read(JOUEUR / "JoueurApp.svelte")
++    if root is not None:
++        rule = re.search(r":global\(#app\)\s*\{([^}]*)\}", root)
++        held = {re.sub(r"\s+", "", d) for d in rule.group(1).split(";")} if rule else set()
++        for needle in ("flex:1", "min-height:0", "overflow-y:auto"):
++            if needle not in held:
++                fail(f"PSH7: JoueurApp.svelte's :global(#app) lacks {needle}")
++    page = _read(ASSETS.parent / "jouer.html")
++    if page is None:
++        return
++    linked = re.findall(r'href="/static/(assets/[^"]+\.css)"', page)
++    sheets = [_read(ASSETS.parent / name) or "" for name in linked]
++    if not any(re.search(r"#app\{[^}]*overflow-y:auto", sheet) for sheet in sheets):
++        fail("PSH7: no stylesheet linked by the built jouer.html lets #app scroll")
++
++
+ def main() -> int:
+-    for rule in (rule_psh1, rule_psh2, rule_psh3, rule_psh4, rule_psh5, rule_psh6):
++    for rule in (rule_psh1, rule_psh2, rule_psh3, rule_psh4, rule_psh5, rule_psh6, rule_psh7):
+         try:
+             rule()
+         except Exception as exc:  # noqa: BLE001 -- fail-closed, reported below
+@@ -255,7 +277,7 @@ def main() -> int:
+     print("PASS: player_shell -- the Lore perspective tab is wired; "
+           "the player shell calls only /api/joueur and imports nothing of the creator; "
+           "the creation screen is wired to /api/joueur/creation and built; "
+-          "a character's perspective is wired in Lore and « Mes savoirs » in /jouer")
++          "a character's perspective is wired in Lore and « Mes savoirs » in /jouer; the player shell scrolls")
+     return 0
+ 
+ 
