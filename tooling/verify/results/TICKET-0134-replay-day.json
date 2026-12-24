@@ -1,0 +1,42 @@
+{
+  "ticket": "TICKET-0134-replay-day",
+  "when": "2026-12-24T04:22:52.968160+00:00",
+  "green": true,
+  "checks": [
+    {
+      "check": "day_snapshot.py",
+      "status": "PASS",
+      "msg": "PASS: day_snapshot -- DS1-DS7: a copy before each stage, put back whole, in the sandbox only"
+    },
+    {
+      "check": "desk_journal.py",
+      "status": "PASS",
+      "msg": "PASS: desk_journal -- DJ1-DJ9: the journal's own file, metadata, version, migration, writers and day versions; it survives a copy"
+    },
+    {
+      "check": "day_directives.py",
+      "status": "PASS",
+      "msg": "PASS: day_directives -- DV1-DV4: the kept dice, the blocked step, the withdrawn effects, and nothing for any other day"
+    },
+    {
+      "check": "desk_agent.py",
+      "status": "PASS",
+      "msg": "PASS: desk_agent -- DA1-DA6: nine kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched"
+    },
+    {
+      "check": "desk_replay.py",
+      "status": "PASS",
+      "msg": "PASS: desk_replay -- RP1-RP7: the way back, the corrections put back once, the versions, and refusals that change nothing"
+    },
+    {
+      "check": "desk_ui.py",
+      "status": "PASS",
+      "msg": "PASS: desk_ui -- DU1-DU6: the desk under the day, its thread, its people, its list and its replay, built"
+    },
+    {
+      "check": "corpus_gate.py",
+      "status": "PASS",
+      "msg": "PASS: corpus_gate \u2014 221 check(s) discovered, 221 executed, 221 passed"
+    }
+  ]
+}
