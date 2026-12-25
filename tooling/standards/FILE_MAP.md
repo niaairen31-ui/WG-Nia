@@ -678,6 +678,7 @@
 - `world_premise.py` — G1 check for TICKET-0124 -- every generator that writes fiction is told the world it writes for, in its usage's regime, through one placeholder.
 - `world_sheet.py` — G1 check for TICKET-0124 -- a world has a tone and can be edited, and the « Monde » page edits it.
 - `world_sync.py` — G1 check for TICKET-0135 (BRIEF-0135-A, BRIEF-0135-B) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
+- `world_sync_ui.py` — G1 check for TICKET-0135 (BRIEF-0135-C) -- « Mettre à jour le monde » is one click in prod's header, absent from the sandbox's.
 - `world_tick.py` — Structural gate for the world-tick briefing surface (TICKET-0014, BRIEF-0014-a).
 - `zone_children.py` — G1 check for TICKET-0101 (BRIEF-0101-E) — a zone's children take its neighbours.
 - `zone_graph.py` — G1 check for TICKET-0101 (BRIEF-0101-F) — the Lieux graph's three modes.

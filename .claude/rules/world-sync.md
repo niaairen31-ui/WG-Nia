@@ -6,6 +6,7 @@ paths:
   - "src/world_engine/writes/worlds.py"
   - "scripts/sandbox_copy.py"
   - "scripts/world_sync_undo.py"
+  - "frontend/src/creation/*orldSync.svelte*"
 ---
 
 # « Mettre à jour le monde »

@@ -7,6 +7,7 @@
   import Lore from './lore/Lore.svelte';
   import Atelier from './atelier/Atelier.svelte';
   import WorldCrud from './creation/WorldCrud.svelte';
+  import WorldSync from './creation/WorldSync.svelte';
   import { hideLegacyHeader, showSurface, legacyDocument } from './legacy/bridge.js';
   import { showCreationSubTab } from './creation/tabs.js';
   import { serverState, refreshServerState } from './lib/serverState.svelte.js';
@@ -60,6 +61,7 @@
   <Lore active={currentSurface === 'lore'} />
   <Atelier active={currentSurface === 'atelier'} />
   <WorldCrud />
+  <WorldSync />
 </div>
 
 <style>
