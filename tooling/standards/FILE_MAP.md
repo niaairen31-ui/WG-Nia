@@ -147,6 +147,7 @@
 - `test_context.py` — Test harness for assemble_npc_context (relation-gated, secret-excluding).
 - `test_ddl_atomicity.py` — Engine-level proof that DDL is transactional on SQLite (BRIEF-0044-f).
 - `test_rollback_quarantine.py` — B1 reader/proof for rollback_quarantine.py (TICKET-0044, BRIEF-0044-e).
+- `world_sync_undo.py` — Put prod back as it was before the last « Mettre à jour le monde » (TICKET-0135).
 
 ## src/world_engine/
 
@@ -676,7 +677,7 @@
 - `world_extras.py` — G1 check for TICKET-0124 -- a create carries the states, links and germs the creator kept, all in one transaction or none.
 - `world_premise.py` — G1 check for TICKET-0124 -- every generator that writes fiction is told the world it writes for, in its usage's regime, through one placeholder.
 - `world_sheet.py` — G1 check for TICKET-0124 -- a world has a tone and can be edited, and the « Monde » page edits it.
-- `world_sync.py` — G1 check for TICKET-0135 (BRIEF-0135-A) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
+- `world_sync.py` — G1 check for TICKET-0135 (BRIEF-0135-A, BRIEF-0135-B) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
 - `world_tick.py` — Structural gate for the world-tick briefing surface (TICKET-0014, BRIEF-0014-a).
 - `zone_children.py` — G1 check for TICKET-0101 (BRIEF-0101-E) — a zone's children take its neighbours.
 - `zone_graph.py` — G1 check for TICKET-0101 (BRIEF-0101-F) — the Lieux graph's three modes.

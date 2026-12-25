@@ -4,6 +4,8 @@ paths:
   - "src/world_engine/cockpit/world_sync.py"
   - "src/world_engine/cockpit/routes/world_sync.py"
   - "src/world_engine/writes/worlds.py"
+  - "scripts/sandbox_copy.py"
+  - "scripts/world_sync_undo.py"
 ---
 
 # « Mettre à jour le monde »

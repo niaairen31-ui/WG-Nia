@@ -1,4 +1,4 @@
-"""G1 check for TICKET-0135 (BRIEF-0135-A) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
+"""G1 check for TICKET-0135 (BRIEF-0135-A, BRIEF-0135-B) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
 
 Two real files under a temp home, `db._PROD_DB_PATH` and `db._SANDBOX_DB_PATH`
 pointed at them, `world_cascade.py`'s fixture (a row in every table of a
@@ -27,13 +27,20 @@ WS4 -- the copy of prod is taken before the first write, holds prod as it
 WS5 -- one door (AST). `replace_world` is called by `cockpit/world_sync.py`
    alone; `update_world` starts with `_require_prod()` and is called by its
    route alone; no `commit(` comes before `take_backup(` in `_replace`.
+WS6 -- « Recopier ». `remember_copy` makes every world equal, and
+   `ahead_in_sandbox` then names only the one that moved; `sandbox_copy.py`
+   warns before it asks and remembers after it copies.
+WS7 -- the way back. `scripts/world_sync_undo.py`, run for real on a temp
+   home: without « OUI » nothing moves; with it, prod is as before.
 """
 from __future__ import annotations
 
 import ast
 import os
 import pathlib
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -308,6 +315,53 @@ def rule_ws5() -> None:
         fail(f"WS5: the order is {lines}")
 
 
+def rule_ws6() -> None:
+    from world_engine.world_sync import ahead_in_sandbox
+
+    recopy()
+    if ahead_in_sandbox():
+        fail(f"WS6: just copied, {ahead_in_sandbox()} are ahead")
+    sql(SANDBOX, "UPDATE entity SET name = 'avance' WHERE id = 'other-char'")
+    if ahead_in_sandbox() != ["other"]:
+        fail(f"WS6: {ahead_in_sandbox()} are ahead")
+    script = (ROOT / "scripts" / "sandbox_copy.py").read_text(encoding="utf-8")
+    main_ = script[script.index("def main("):]
+    order = [main_.find(s) for s in ("_warn_ahead()", "input(", "copy_prod_into_sandbox(", "remember_copy()")]
+    if -1 in order or order != sorted(order):
+        fail(f"WS6: sandbox_copy.py warns, asks, copies, remembers at {order}")
+
+
+def rule_ws7() -> None:
+    script = ROOT / "scripts" / "world_sync_undo.py"
+    home = pathlib.Path(tempfile.mkdtemp())
+    copies = home / ".world_engine" / "backups" / "avant-mise-a-jour"
+    copies.mkdir(parents=True)
+    live = home / ".world_engine" / "world_engine.db"
+    for name, value in (("prod.20260101T000000000000.db", "vieux"), ("prod.20260102T000000000000.db", "avant")):
+        sql(copies / name, "CREATE TABLE t (v TEXT)", f"INSERT INTO t VALUES ('{value}')")
+    sql(live, "CREATE TABLE t (v TEXT)", "INSERT INTO t VALUES ('après')")
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "WORLD_ENGINE_ENV": "prod", "PYTHONIOENCODING": "utf-8"}
+    env.pop("WORLD_ENGINE_DATABASE_URL")
+    # The port of a cockpit really running on this machine must not decide the verdict.
+    runner = ("import runpy, sys, urllib.request, urllib.error\n"
+              "def none(*a, **k): raise urllib.error.URLError('x')\n"
+              "urllib.request.urlopen = none\nsys.path[0] = ''\n"
+              f"runpy.run_path({str(script)!r}, run_name='__main__')\n")
+
+    def held() -> str:
+        with closing(sqlite3.connect(live)) as con:
+            return con.execute("SELECT v FROM t").fetchone()[0]
+
+    for typed, want in (("non\n", "après"), ("OUI\n", "avant")):
+        done = subprocess.run([sys.executable, "-c", runner], input=typed, env=env, capture_output=True, text=True,
+                              encoding="utf-8", cwd=ROOT)
+        if done.returncode or held() != want:
+            fail(f"WS7: « {typed.strip()} » leaves {held()}: {done.stderr[-300:]}")
+    if "_cockpit_answers()" not in script.read_text(encoding="utf-8"):
+        fail("WS7: the script does not look for a running cockpit")
+    shutil.rmtree(home, ignore_errors=True)
+
+
 def main() -> int:
     client = build()
     for rule in (rule_ws1, rule_ws2, rule_ws3, rule_ws4):
@@ -315,7 +369,7 @@ def main() -> int:
             rule(client)
         except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
             fail(f"{rule.__name__} crashed: {exc!r}")
-    for rule in (rule_ws5,):
+    for rule in (rule_ws5, rule_ws6, rule_ws7):
         try:
             rule()
         except Exception as exc:  # noqa: BLE001
@@ -324,7 +378,7 @@ def main() -> int:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         return 1
-    print("PASS: world_sync -- WS1-WS5: prod takes the sandbox's whole world or nothing, after a copy of itself, from one door")
+    print("PASS: world_sync -- WS1-WS7: prod takes the sandbox's whole world or nothing, after a copy of itself, from one door")
     return 0
 
 
