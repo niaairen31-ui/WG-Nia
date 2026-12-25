@@ -94,6 +94,7 @@ from .routes import regions as _routes_regions
 from .routes import room_batch as _routes_room_batch
 from .routes import scene as _routes_scene
 from .routes import spatial as _routes_spatial
+from .routes import world_sync as _routes_world_sync
 
 _INDEX_HTML = Path(__file__).parent / "legacy.html"
 _log = logging.getLogger(__name__)
@@ -181,6 +182,7 @@ app.include_router(_routes_debts.router)
 app.include_router(_routes_attributes.router)
 app.include_router(_routes_event_types.router)
 app.include_router(_routes_dashboard.router)
+app.include_router(_routes_world_sync.router)
 
 app.mount("/static", _FreshnessAwareStaticFiles(directory=_STATIC_DIR), name="static")
 

@@ -64,6 +64,9 @@ SLOW_CHECK_TIMEOUTS = {
     # Timed out once under /verify during TICKET-0123. Measured
     # 9.2-9.4 s alone.
     "event_analyzer.py": 30,
+    # TICKET-0135: some twenty real updates of a whole world on two files.
+    # Measured 6.3 s in the chat's container, not on Nia's machine.
+    "world_sync.py": 30,
 }
 
 MODULE_RE = re.compile(r"No module named '([^']+)'")

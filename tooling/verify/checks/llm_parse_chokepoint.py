@@ -52,6 +52,8 @@ PERMANENT_ALLOW: dict[str, str] = {
         "Ollama /v1/systemone transport envelope — transport-only per CLAUDE.md",
     "src/world_engine/ollama_client.py::chat_stream":
         "Ollama streaming NDJSON transport envelope — transport-only per CLAUDE.md",
+    "src/world_engine/world_sync.py::baselines":
+        "world_sync.json, the digests the engine itself wrote (TICKET-0135) — an unreadable file reads as empty",
 }
 
 # Model-output parse sites TICKET-0027 stage e migrated onto llm_parse.py.
