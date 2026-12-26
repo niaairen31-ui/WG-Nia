@@ -1,0 +1,274 @@
+diff --git a/.claude/rules/world-sync.md b/.claude/rules/world-sync.md
+index b44fde8..665808e 100644
+--- a/.claude/rules/world-sync.md
++++ b/.claude/rules/world-sync.md
+@@ -4,6 +4,8 @@ paths:
+   - "src/world_engine/cockpit/world_sync.py"
+   - "src/world_engine/cockpit/routes/world_sync.py"
+   - "src/world_engine/writes/worlds.py"
++  - "scripts/sandbox_copy.py"
++  - "scripts/world_sync_undo.py"
+ ---
+ 
+ # « Mettre à jour le monde »
+diff --git a/docs/launch-procedure.md b/docs/launch-procedure.md
+index d978acc..e470c0f 100644
+--- a/docs/launch-procedure.md
++++ b/docs/launch-procedure.md
+@@ -72,7 +72,15 @@ python scripts/sandbox_copy.py      # first time, and for a fresh copy
+ python scripts/cockpit.py --ouvrir  # http://127.0.0.1:8002
+ ```
+ 
+-- The copy refuses while the sandbox cockpit runs: stop it first.
++- The copy refuses while the sandbox cockpit runs: stop it first. It names
++  the worlds that hold something prod was never given: it would erase it.
++- « Mettre à jour le monde », in the header of the prod cockpit, replaces the
++  active world in prod by the sandbox's (TICKET-0135). Both cockpits may run,
++  and no new copy is needed after. Create a new world in prod, then copy.
++- Prod is copied before each update, in
++  `~/.world_engine/backups/avant-mise-a-jour/` (the last five). To go back:
++  stop prod, `$env:WORLD_ENGINE_ENV = "prod"`,
++  `python scripts/world_sync_undo.py`.
+ - A `WORLD_ENGINE_DATABASE_URL` set anywhere (a `.env` included) makes the
+   sandbox refuse to start: the sandbox never points at another file.
+ - Prod keeps running on 8000 in its own terminal; the copy only reads it.
+diff --git a/scripts/sandbox_copy.py b/scripts/sandbox_copy.py
+index 4dbbea9..b1cc8ff 100644
+--- a/scripts/sandbox_copy.py
++++ b/scripts/sandbox_copy.py
+@@ -4,7 +4,9 @@ Copies `~/.world_engine/world_engine.db` into
+ `~/.world_engine/sandbox/world_engine_sandbox.db` through SQLite's online
+ backup API (TICKET-0132). Refuses while a cockpit answers on the sandbox
+ port, and asks for « OUI » before replacing anything. Prod is only read. The days'
+-snapshots (TICKET-0134) go with the days they belong to.
++snapshots (TICKET-0134) go with the days they belong to. Names first the
++worlds that hold something « Mettre à jour le monde » has not given to prod:
++the copy erases it (TICKET-0135).
+ 
+ Usage
+ -----
+@@ -16,6 +18,7 @@ from __future__ import annotations
+ 
+ import argparse
+ import os
++import sqlite3
+ import sys
+ import urllib.error
+ import urllib.request
+@@ -39,6 +42,18 @@ from world_engine.sandbox import (  # noqa: E402
+     SandboxCopyRefused,
+     copy_prod_into_sandbox,
+ )
++from world_engine.world_sync import ahead_in_sandbox, remember_copy  # noqa: E402
++
++
++def _warn_ahead() -> None:
++    try:
++        names = ahead_in_sandbox()
++    except sqlite3.Error as exc:  # an older or damaged sandbox: say so, never block the copy
++        print(f"  Attention   : je n'ai pas pu lire le bac à sable actuel ({exc}).")
++        return
++    if names:
++        print(f"  Attention   : pas encore repris en prod : {', '.join(names)}.")
++        print("                Recopier l'efface. Pour le garder : « Mettre à jour le monde » dans la prod d'abord.")
+ 
+ 
+ def main() -> None:
+@@ -72,6 +87,7 @@ def main() -> None:
+ 
+     print(f"  Prod        : {_PROD_DB_PATH}")
+     print(f"  Bac à sable : {_SANDBOX_DB_PATH}")
++    _warn_ahead()
+ 
+     if not args.oui:
+         answer = input("Tape OUI pour remplacer le bac à sable par une copie de la prod : ")
+@@ -85,6 +101,7 @@ def main() -> None:
+         print(str(exc))
+         sys.exit(1)
+     drop_all()  # the days they belong to are gone
++    remember_copy()
+     print(f"Bac à sable recopié : {result['worlds']} monde(s).")
+ 
+ 
+diff --git a/scripts/world_sync_undo.py b/scripts/world_sync_undo.py
+new file mode 100644
+index 0000000..e793a64
+--- /dev/null
++++ b/scripts/world_sync_undo.py
+@@ -0,0 +1,73 @@
++"""Put prod back as it was before the last « Mettre à jour le monde » (TICKET-0135).
++
++Copies the newest file of `~/.world_engine/backups/avant-mise-a-jour/` into
++the prod database through SQLite's online backup API, never by renaming a
++file over it (`sandbox.py` says why). The whole database goes back, every
++world included: what was done in prod since that update is lost. Refuses
++while the prod cockpit answers, and asks for « OUI ». The sandbox is not
++touched; the next update will ask once before replacing the world again.
++
++Usage
++-----
++    $env:WORLD_ENGINE_ENV = "prod"
++    python scripts/world_sync_undo.py
++"""
++
++from __future__ import annotations
++
++import os
++import sqlite3
++import sys
++import urllib.error
++import urllib.request
++from contextlib import closing
++from datetime import UTC, datetime
++from pathlib import Path
++
++SRC = Path(__file__).resolve().parent.parent / "src"
++sys.path.insert(0, str(SRC))
++
++if hasattr(sys.stdout, "reconfigure"):
++    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
++
++if os.environ.get("WORLD_ENGINE_ENV") != "prod" or os.environ.get("WORLD_ENGINE_DATABASE_URL"):
++    print('world_sync_undo.py : lance-le avec WORLD_ENGINE_ENV = "prod", sans WORLD_ENGINE_DATABASE_URL.')
++    sys.exit(1)
++
++from world_engine.db import _PROD_DB_PATH  # noqa: E402
++from world_engine.sandbox import PROD_PORT  # noqa: E402
++from world_engine.world_sync import backups  # noqa: E402
++
++
++def _cockpit_answers() -> bool:
++    try:
++        with urllib.request.urlopen(f"http://127.0.0.1:{PROD_PORT}/api/environment", timeout=1):
++            return True
++    except urllib.error.HTTPError:
++        return True
++    except (urllib.error.URLError, OSError):
++        return False
++
++
++def main() -> None:
++    found = backups()
++    if not found:
++        print("Aucune sauvegarde d'avant une mise à jour : rien à remettre.")
++        return
++    if _cockpit_answers():
++        print(f"Le cockpit de la prod tourne encore sur le port {PROD_PORT} : arrête-le d'abord.")
++        sys.exit(1)
++    taken = datetime.strptime(found[0].name.split(".")[1], "%Y%m%dT%H%M%S%f").replace(tzinfo=UTC).astimezone()
++    print(f"  Prod       : {_PROD_DB_PATH}")
++    print(f"  Sauvegarde : {found[0].name}, prise le {taken:%Y-%m-%d à %H:%M}")
++    print("  Tout ce qui a été fait en prod depuis, dans tous les mondes, sera perdu.")
++    if input("Tape OUI pour remettre la prod comme avant : ") != "OUI":
++        print("Rien n'a été changé.")
++        return
++    with closing(sqlite3.connect(str(found[0]))) as source, closing(sqlite3.connect(str(_PROD_DB_PATH))) as target:
++        source.backup(target)
++    print("La prod est comme avant la mise à jour.")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tooling/verify/checks/world_sync.py b/tooling/verify/checks/world_sync.py
+index d14a8d8..67025cb 100644
+--- a/tooling/verify/checks/world_sync.py
++++ b/tooling/verify/checks/world_sync.py
+@@ -1,4 +1,4 @@
+-"""G1 check for TICKET-0135 (BRIEF-0135-A) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
++"""G1 check for TICKET-0135 (BRIEF-0135-A, BRIEF-0135-B) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
+ 
+ Two real files under a temp home, `db._PROD_DB_PATH` and `db._SANDBOX_DB_PATH`
+ pointed at them, `world_cascade.py`'s fixture (a row in every table of a
+@@ -27,13 +27,20 @@ WS4 -- the copy of prod is taken before the first write, holds prod as it
+ WS5 -- one door (AST). `replace_world` is called by `cockpit/world_sync.py`
+    alone; `update_world` starts with `_require_prod()` and is called by its
+    route alone; no `commit(` comes before `take_backup(` in `_replace`.
++WS6 -- « Recopier ». `remember_copy` makes every world equal, and
++   `ahead_in_sandbox` then names only the one that moved; `sandbox_copy.py`
++   warns before it asks and remembers after it copies.
++WS7 -- the way back. `scripts/world_sync_undo.py`, run for real on a temp
++   home: without « OUI » nothing moves; with it, prod is as before.
+ """
+ from __future__ import annotations
+ 
+ import ast
+ import os
+ import pathlib
++import shutil
+ import sqlite3
++import subprocess
+ import sys
+ import tempfile
+ from contextlib import closing
+@@ -308,6 +315,53 @@ def rule_ws5() -> None:
+         fail(f"WS5: the order is {lines}")
+ 
+ 
++def rule_ws6() -> None:
++    from world_engine.world_sync import ahead_in_sandbox
++
++    recopy()
++    if ahead_in_sandbox():
++        fail(f"WS6: just copied, {ahead_in_sandbox()} are ahead")
++    sql(SANDBOX, "UPDATE entity SET name = 'avance' WHERE id = 'other-char'")
++    if ahead_in_sandbox() != ["other"]:
++        fail(f"WS6: {ahead_in_sandbox()} are ahead")
++    script = (ROOT / "scripts" / "sandbox_copy.py").read_text(encoding="utf-8")
++    main_ = script[script.index("def main("):]
++    order = [main_.find(s) for s in ("_warn_ahead()", "input(", "copy_prod_into_sandbox(", "remember_copy()")]
++    if -1 in order or order != sorted(order):
++        fail(f"WS6: sandbox_copy.py warns, asks, copies, remembers at {order}")
++
++
++def rule_ws7() -> None:
++    script = ROOT / "scripts" / "world_sync_undo.py"
++    home = pathlib.Path(tempfile.mkdtemp())
++    copies = home / ".world_engine" / "backups" / "avant-mise-a-jour"
++    copies.mkdir(parents=True)
++    live = home / ".world_engine" / "world_engine.db"
++    for name, value in (("prod.20260101T000000000000.db", "vieux"), ("prod.20260102T000000000000.db", "avant")):
++        sql(copies / name, "CREATE TABLE t (v TEXT)", f"INSERT INTO t VALUES ('{value}')")
++    sql(live, "CREATE TABLE t (v TEXT)", "INSERT INTO t VALUES ('après')")
++    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "WORLD_ENGINE_ENV": "prod", "PYTHONIOENCODING": "utf-8"}
++    env.pop("WORLD_ENGINE_DATABASE_URL")
++    # The port of a cockpit really running on this machine must not decide the verdict.
++    runner = ("import runpy, sys, urllib.request, urllib.error\n"
++              "def none(*a, **k): raise urllib.error.URLError('x')\n"
++              "urllib.request.urlopen = none\nsys.path[0] = ''\n"
++              f"runpy.run_path({str(script)!r}, run_name='__main__')\n")
++
++    def held() -> str:
++        with closing(sqlite3.connect(live)) as con:
++            return con.execute("SELECT v FROM t").fetchone()[0]
++
++    for typed, want in (("non\n", "après"), ("OUI\n", "avant")):
++        done = subprocess.run([sys.executable, "-c", runner], input=typed, env=env, capture_output=True, text=True,
++                              encoding="utf-8", cwd=ROOT)
++        if done.returncode or held() != want:
++            fail(f"WS7: « {typed.strip()} » leaves {held()}: {done.stderr[-300:]}")
++    if "_cockpit_answers()" not in script.read_text(encoding="utf-8"):
++        fail("WS7: the script does not look for a running cockpit")
++    shutil.rmtree(home, ignore_errors=True)
++
++
+ def main() -> int:
+     client = build()
+     for rule in (rule_ws1, rule_ws2, rule_ws3, rule_ws4):
+@@ -315,7 +369,7 @@ def main() -> int:
+             rule(client)
+         except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
+             fail(f"{rule.__name__} crashed: {exc!r}")
+-    for rule in (rule_ws5,):
++    for rule in (rule_ws5, rule_ws6, rule_ws7):
+         try:
+             rule()
+         except Exception as exc:  # noqa: BLE001
+@@ -324,7 +378,7 @@ def main() -> int:
+         for msg in FAILURES:
+             print(f"FAIL: {msg}")
+         return 1
+-    print("PASS: world_sync -- WS1-WS5: prod takes the sandbox's whole world or nothing, after a copy of itself, from one door")
++    print("PASS: world_sync -- WS1-WS7: prod takes the sandbox's whole world or nothing, after a copy of itself, from one door")
+     return 0
+ 
+ 

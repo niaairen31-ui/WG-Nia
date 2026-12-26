@@ -1,0 +1,276 @@
+diff --git a/.claude/rules/world-sync.md b/.claude/rules/world-sync.md
+index 665808e..f58ea4c 100644
+--- a/.claude/rules/world-sync.md
++++ b/.claude/rules/world-sync.md
+@@ -6,6 +6,7 @@ paths:
+   - "src/world_engine/writes/worlds.py"
+   - "scripts/sandbox_copy.py"
+   - "scripts/world_sync_undo.py"
++  - "frontend/src/creation/*orldSync.svelte*"
+ ---
+ 
+ # « Mettre à jour le monde »
+diff --git a/frontend/src/App.svelte b/frontend/src/App.svelte
+index c4db740..04bf0eb 100644
+--- a/frontend/src/App.svelte
++++ b/frontend/src/App.svelte
+@@ -7,6 +7,7 @@
+   import Lore from './lore/Lore.svelte';
+   import Atelier from './atelier/Atelier.svelte';
+   import WorldCrud from './creation/WorldCrud.svelte';
++  import WorldSync from './creation/WorldSync.svelte';
+   import { hideLegacyHeader, showSurface, legacyDocument } from './legacy/bridge.js';
+   import { showCreationSubTab } from './creation/tabs.js';
+   import { serverState, refreshServerState } from './lib/serverState.svelte.js';
+@@ -60,6 +61,7 @@
+   <Lore active={currentSurface === 'lore'} />
+   <Atelier active={currentSurface === 'atelier'} />
+   <WorldCrud />
++  <WorldSync />
+ </div>
+ 
+ <style>
+diff --git a/frontend/src/Header.svelte b/frontend/src/Header.svelte
+index 5ef4052..bcf8343 100644
+--- a/frontend/src/Header.svelte
++++ b/frontend/src/Header.svelte
+@@ -3,6 +3,7 @@
+   import { serverState, refreshServerState } from './lib/serverState.svelte.js';
+   import { activateWorldCascade } from './creation/tabs.js';
+   import { openWorldCreateModal, openWorldDeleteModal } from './creation/worldCrud.svelte.js';
++  import { updateWorld, worldSync } from './creation/worldSync.svelte.js';
+   import { navigate } from './lib/router.js';
+   import ActivePcSelector from './ActivePcSelector.svelte';
+   import DayRunBanner from './DayRunBanner.svelte';
+@@ -92,6 +93,10 @@
+     <ActivePcSelector />
+     <DayRunBanner />
+   {/if}
++  {#if environmentState.loaded && !environmentState.sandbox && serverState.worldId}
++    <button class="btn-icon world-sync" disabled={worldSync.busy} onclick={() => updateWorld()}
++      title="Reprendre ce monde du bac à sable, tel que tu l'y as joué">Mettre à jour le monde</button>
++  {/if}
+   <button class="btn-icon" onclick={openWorldCreateModal} title="Créer un nouveau monde">+ Monde</button>
+   <button class="btn-icon" onclick={openWorldDeleteModal} title="Supprimer le monde sélectionné">🗑 Monde</button>
+   <span class="phase-indicator">Phase : <strong>{PHASE_LABELS[worldPhase.current_phase] || '—'}</strong></span>
+@@ -139,6 +144,8 @@
+     padding: 4px 8px;
+     cursor: pointer;
+   }
++  .btn-icon.world-sync { border-color: #6ab0ff; white-space: nowrap; font-size: 13px; }
++  @media (max-width: 1800px) { .sub { display: none; } }
+   header.sandbox-header { border-bottom: 3px solid #c2410c; }
+   .sandbox-badge { background: #c2410c; color: #fff; font-weight: 700; font-size: 11px; border-radius: 4px; padding: 2px 8px; letter-spacing: 0.04em; }
+   .local-badge { font-size: 11px; color: #888; border: 1px solid #333; border-radius: 4px; padding: 2px 6px; }
+diff --git a/frontend/src/creation/WorldSync.svelte b/frontend/src/creation/WorldSync.svelte
+new file mode 100644
+index 0000000..345e2f9
+--- /dev/null
++++ b/frontend/src/creation/WorldSync.svelte
+@@ -0,0 +1,29 @@
++<script>
++  /* TICKET-0135: the one dialog of « Mettre à jour le monde ». It opens on
++     the click with the work already started; it only reports, or asks once. */
++  import Modal from './Modal.svelte';
++  import { closeWorldSync, updateWorld, worldSync } from './worldSync.svelte.js';
++</script>
++
++<Modal title="Mettre à jour le monde" open={worldSync.open} dismissOnBackdrop={false} onClose={closeWorldSync}>
++  {#snippet body()}
++    {#if worldSync.busy}
++      <p>Mise à jour en cours…</p>
++    {:else if worldSync.error}
++      <p class="world-sync-error">{worldSync.error}</p>
++      <button class="btn-send" onclick={closeWorldSync}>Fermer</button>
++    {:else}
++      <p>{worldSync.message}</p>
++      {#if worldSync.asks}
++        <button class="btn-reject" onclick={() => updateWorld(true)}>Mettre à jour quand même</button>
++        <button class="btn-send" onclick={closeWorldSync}>Annuler</button>
++      {:else}
++        <button class="btn-send" onclick={closeWorldSync}>Fermer</button>
++      {/if}
++    {/if}
++  {/snippet}
++</Modal>
++
++<style>
++  .world-sync-error { color: var(--red); }
++</style>
+diff --git a/frontend/src/creation/worldSync.svelte.js b/frontend/src/creation/worldSync.svelte.js
+new file mode 100644
+index 0000000..27f819f
+--- /dev/null
++++ b/frontend/src/creation/worldSync.svelte.js
+@@ -0,0 +1,33 @@
++/* TICKET-0135 (INV-76): « Mettre à jour le monde » -- one click, and prod
++   takes the active world as the sandbox holds it. The server decides
++   everything; it may ask once, when the world was changed in prod since.
++   After an update the page is reloaded: every surface shows the old world,
++   the legacy Play frame included. */
++import { api } from './sheetRequest.svelte.js';
++
++export const worldSync = $state({ open: false, busy: false, asks: false, done: false, message: '', error: '' });
++
++export async function updateWorld(evenIfMoved = false) {
++  if (worldSync.busy) return;
++  Object.assign(worldSync, { open: true, busy: true, asks: false, done: false, message: '', error: '' });
++  try {
++    const answer = await api('/api/monde/mettre-a-jour', {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ even_if_moved: evenIfMoved }),
++    });
++    worldSync.message = answer.message;
++    worldSync.asks = answer.ask === true;
++    worldSync.done = answer.changed === true;
++  } catch (e) {
++    worldSync.error = e.message;
++  } finally {
++    worldSync.busy = false;
++  }
++}
++
++export function closeWorldSync() {
++  if (worldSync.busy) return;
++  worldSync.open = false;
++  if (worldSync.done) window.location.reload();
++}
+diff --git a/tooling/standards/ARCHITECTURE_DECISIONS.md b/tooling/standards/ARCHITECTURE_DECISIONS.md
+index f32ec5a..62e088d 100644
+--- a/tooling/standards/ARCHITECTURE_DECISIONS.md
++++ b/tooling/standards/ARCHITECTURE_DECISIONS.md
+@@ -21246,6 +21246,37 @@ card asks for it); remembering an impossible action on the next days
+ carrying the accepted corrections to prod, which can reuse `_followed` and
+ the order of `accepted_corrections`.
+ 
++## TICKET-0135 -- « Mettre à jour le monde » (BRIEF-0135-a, BRIEF-0135-b, BRIEF-0135-c, no schema change)
++
++Nia fills a world by playing it in the sandbox and correcting its days. She
++will not review what goes to prod: one click must do it.
++
++Prod takes the whole world. `update_world` reads the sandbox's file, copies
++prod, then deletes the world's rows and writes the sandbox's in one
++transaction, ids included. The tables are the cascade's, which
++`world_cascade.py` keeps equal to the schema. **INV-76.** Held in
++`.claude/rules/world-sync.md`. Gate: `world_sync.py`. Rejected: replaying the
++accepted corrections in prod one by one, the plan until 2026-12-25 (a fact
++born of a day is absent from prod, a relation has no recorded old value, and
++what fails must be read); replacing the whole file (it erases what the other
++worlds got in prod).
++
++The character she played and his days come too: what he lived is the world's
++history. Rejected: the world's content alone (his traces are in events,
++knowledge and relations).
++
++A digest per world, `world_sync.json`, is written when both sides are equal.
++Prod's world having another one was changed by hand: asked once, never
++merged. The world row's `is_active`, `active_pc_id` and `updated_at` are not
++compared: choosing a world or a character is not a change.
++
++Shared prompts stay each side's own, and a world with its own entity types or
++prompts is refused, like its deletion (TICKET-0096).
++
++Deferred: a world born in the sandbox (reactivation: Nia creates one there
++and wants it in prod); runtime entity types (reactivation: the ticket that
++lets such a world be deleted).
++
+ ---
+ 
+ *Co-built with Claude, June 2026.*
+diff --git a/tooling/verify/checks/world_sync_ui.py b/tooling/verify/checks/world_sync_ui.py
+new file mode 100644
+index 0000000..201c9d8
+--- /dev/null
++++ b/tooling/verify/checks/world_sync_ui.py
+@@ -0,0 +1,90 @@
++"""G1 check for TICKET-0135 (BRIEF-0135-C) -- « Mettre à jour le monde » is one click in prod's header, absent from the sandbox's.
++
++Static, plus the build.
++
++WU1 -- `Header.svelte` holds the button once, inside a block that asks
++   `environmentState.loaded`, not `sandbox`, and an active world; it calls
++   `updateWorld()` directly, with no confirmation before.
++WU2 -- `worldSync.svelte.js` posts the very path of `routes/world_sync.py`
++   through `api`, reads `ask`, `changed` and `message`, reloads the page after
++   an update, and holds no `fetch(` nor `$effect`.
++WU3 -- `WorldSync.svelte` shows the running, refused, asked and done states;
++   « Mettre à jour quand même » sends `updateWorld(true)`, and nothing else
++   does; `App.svelte` mounts it once.
++WU4 -- a built asset carries « Mettre à jour le monde ».
++
++A missing file or an empty scan is a FAILURE.
++"""
++from __future__ import annotations
++
++import pathlib
++import re
++import sys
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++FRONT = ROOT / "frontend" / "src"
++ROUTE = ROOT / "src" / "world_engine" / "cockpit" / "routes" / "world_sync.py"
++ASSETS = ROOT / "src" / "world_engine" / "cockpit" / "static" / "assets"
++FAILURES: list[str] = []
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++def _read(path: pathlib.Path) -> str:
++    if not path.is_file():
++        fail(f"{path.relative_to(ROOT)} is missing")
++        return ""
++    return path.read_text(encoding="utf-8")
++
++
++def main() -> int:
++    header, store = _read(FRONT / "Header.svelte"), _read(FRONT / "creation" / "worldSync.svelte.js")
++    dialog, app = _read(FRONT / "creation" / "WorldSync.svelte"), _read(FRONT / "App.svelte")
++
++    block = re.search(r"\{#if ([^}]*)\}\s*<button class=\"btn-icon world-sync\"(.*?)</button>\s*\{/if\}", header, re.S)
++    if block is None or header.count("Mettre à jour le monde") != 1:
++        fail("WU1: the header does not hold one guarded button")
++    else:
++        for needle in ("environmentState.loaded", "!environmentState.sandbox", "serverState.worldId"):
++            if needle not in block[1]:
++                fail(f"WU1: the button does not ask {needle}")
++        if "onclick={() => updateWorld()}" not in block[2]:
++            fail("WU1: the click does not update at once")
++
++    path = re.search(r'@router\.post\("([^"]+)"\)', _read(ROUTE))
++    if path is None or f"api('{path[1]}'" not in store:
++        fail("WU2: the store does not post the route's path through api")
++    for needle in ("even_if_moved: evenIfMoved", "answer.ask === true", "answer.changed === true", "answer.message",
++                   "window.location.reload()"):
++        if needle not in store:
++            fail(f"WU2: the store lacks {needle!r}")
++    for banned in ("fetch(", "$effect"):
++        if banned in store:
++            fail(f"WU2: the store holds {banned}")
++
++    for needle in ("worldSync.busy", "worldSync.error", "worldSync.asks", "worldSync.message", "Annuler"):
++        if needle not in dialog:
++            fail(f"WU3: the dialog lacks {needle!r}")
++    if not re.search(r"onclick=\{\(\) => updateWorld\(true\)\}>Mettre à jour quand même<", dialog):
++        fail("WU3: « Mettre à jour quand même » does not say yes")
++    if sum(p.read_text(encoding="utf-8").count("updateWorld(true)") for p in FRONT.rglob("*.svelte")) != 1:
++        fail("WU3: something else says yes for her")
++    if app.count("<WorldSync />") != 1:
++        fail("WU3: App.svelte does not mount the dialog once")
++
++    built = [p.read_text(encoding="utf-8") for p in ASSETS.glob("*.js")]
++    if not any("Mettre à jour le monde" in text for text in built):
++        fail("WU4: no built asset carries the button")
++
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        return 1
++    print("PASS: world_sync_ui -- WU1-WU4: one click in prod's header, one dialog, one yes")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
