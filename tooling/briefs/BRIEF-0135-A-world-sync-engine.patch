@@ -1,0 +1,940 @@
+diff --git a/.claude/rules/world-sync.md b/.claude/rules/world-sync.md
+new file mode 100644
+index 0000000..b44fde8
+--- /dev/null
++++ b/.claude/rules/world-sync.md
+@@ -0,0 +1,26 @@
++---
++paths:
++  - "src/world_engine/world_sync.py"
++  - "src/world_engine/cockpit/world_sync.py"
++  - "src/world_engine/cockpit/routes/world_sync.py"
++  - "src/world_engine/writes/worlds.py"
++---
++
++# « Mettre à jour le monde »
++
++The creator plays and corrects a world in the sandbox; one click in prod
++takes the world as it is there, the character she played and his days
++included. She reviews nothing: she read the days. A new world table is
++carried as soon as `delete_world_cascade` names it.
++
++## Invariants
++
++- **INV-76** Prod takes a world from the sandbox whole or not at all, on
++  the creator's click, and only from prod: `update_world` starts with
++  `_require_prod()`, only reads the sandbox's file, copies prod before
++  the first write, and replaces the world's rows in one transaction
++  (`replace_world`, its one caller). It refuses while a sandbox day is
++  not published nor abandoned, and asks once when prod's world changed
++  since both sides were equal (`world_sync.json`). Other worlds, the
++  prompts and the desk's journal are never touched. The sandbox never
++  writes prod. -- enforced by `world_sync.py`
+diff --git a/CLAUDE.md b/CLAUDE.md
+index cdc8b55..cad956a 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -37,7 +37,7 @@ and how to run things. Invariants that hold for one part of the code live in
+ - **Creator control is structural.** Nothing mutates world state without
+   passing through `proposed_mutation` and explicit creator approval. Dialogue
+   is free; its consequences are not. The sandbox alone applies a day's
+-  proposals unreviewed (INV-72).
++  proposals unreviewed (INV-72); prod takes its world on one click (INV-76).
+ - **Injected context depends on the active role, never the account.** In
+   player mode, never expose an NPC's secrets, others' secrets, or anything
+   the player character is not meant to know.
+@@ -66,7 +66,8 @@ and how to run things. Invariants that hold for one part of the code live in
+   and `block-commit-on-main` hooks refuse both). Work on `ticket/NNNN`, open
+   a PR, merge only after a green `/verify` AND Nia's live gate.
+ - **Danger classes (D1):** destructive_data | migration | permanent deletion
+-  -> human gate, no auto-merge (Nia decides). No automated backup exists;
++  -> human gate, no auto-merge (Nia decides). No automated backup exists but
++  the one « Mettre à jour le monde » takes (INV-76);
+   `scripts/backup.py` is a manual, deliberate step. db_write alone triggers
+   nothing.
+ - **Escalate to Nia only on:** (a) an unspecified user-visible behavior
+@@ -256,6 +257,7 @@ of them.
+ - `character-creation.md` — creation rules, the creation check, drafts.
+ - `day-chain.md` — the active player character, the day chain.
+ - `desk.md` — the Atelier's desk and its journal.
++- `world-sync.md` — « Mettre à jour le monde », from the sandbox to prod.
+ - `schema-migrations.md` — migrations, the boot guard, rollback.
+ - `local-models.md` — the local models and their thinking modes.
+ - `verify-checks.md` — how a verify check is written.
+diff --git a/src/world_engine/cockpit/app.py b/src/world_engine/cockpit/app.py
+index a3bfbf4..6de1c18 100644
+--- a/src/world_engine/cockpit/app.py
++++ b/src/world_engine/cockpit/app.py
+@@ -94,6 +94,7 @@ from .routes import regions as _routes_regions
+ from .routes import room_batch as _routes_room_batch
+ from .routes import scene as _routes_scene
+ from .routes import spatial as _routes_spatial
++from .routes import world_sync as _routes_world_sync
+ 
+ _INDEX_HTML = Path(__file__).parent / "legacy.html"
+ _log = logging.getLogger(__name__)
+@@ -181,6 +182,7 @@ app.include_router(_routes_debts.router)
+ app.include_router(_routes_attributes.router)
+ app.include_router(_routes_event_types.router)
+ app.include_router(_routes_dashboard.router)
++app.include_router(_routes_world_sync.router)
+ 
+ app.mount("/static", _FreshnessAwareStaticFiles(directory=_STATIC_DIR), name="static")
+ 
+diff --git a/src/world_engine/cockpit/routes/world_sync.py b/src/world_engine/cockpit/routes/world_sync.py
+new file mode 100644
+index 0000000..4f3d5b7
+--- /dev/null
++++ b/src/world_engine/cockpit/routes/world_sync.py
+@@ -0,0 +1,34 @@
++"""« Mettre à jour le monde »: the active world, from the sandbox to prod (TICKET-0135; INV-76).
++
++One route. A question to the creator is an answer, not an error:
++`{ok: false, ask: true, message}`; she sends it again with `even_if_moved`.
++"""
++
++from __future__ import annotations
++
++from fastapi import APIRouter, Depends, HTTPException
++from pydantic import BaseModel
++from sqlmodel import Session
++
++from ...db import get_session
++from ...models import World
++from .. import crud as _crud
++from ..world_sync import SyncAsks, SyncRefused, update_world
++
++router = APIRouter()
++
++
++class SyncBody(BaseModel):
++    even_if_moved: bool = False
++
++
++@router.post("/api/monde/mettre-a-jour")
++def sync_active_world(body: SyncBody, db: Session = Depends(get_session)) -> dict:
++    world = db.get(World, _crud._world_id(db))
++    try:
++        done = update_world(db, world, even_if_moved=body.even_if_moved)
++    except SyncAsks as exc:
++        return {"ok": False, "ask": True, "message": str(exc)}
++    except SyncRefused as exc:
++        raise HTTPException(status_code=409, detail=str(exc)) from exc
++    return {"ok": True, "changed": done.changed, "message": done.message}
+diff --git a/src/world_engine/cockpit/world_sync.py b/src/world_engine/cockpit/world_sync.py
+new file mode 100644
+index 0000000..41c9486
+--- /dev/null
++++ b/src/world_engine/cockpit/world_sync.py
+@@ -0,0 +1,161 @@
++"""« Mettre à jour le monde »: in one click, prod takes a world as the sandbox holds it -- its people, its places, its facts, the character she played and his days (TICKET-0135; INV-76).
++
++Prod pulls; the sandbox never writes prod, and its file is only read. The
++whole world is replaced or nothing is: prod is copied first, then the rows
++are deleted and written in one transaction. Other worlds, the prompts and
++the desk's journal are not touched. Nothing is listed for review: she read
++the days, and corrected them, in the sandbox.
++
++It stops on a day not yet « Satisfaite », and asks once when the world was
++changed in prod since both sides were equal.
++"""
++
++from __future__ import annotations
++
++import logging
++import sqlite3
++from contextlib import closing
++from dataclasses import dataclass
++from pathlib import Path
++
++from sqlalchemy.engine import make_url
++from sqlalchemy.exc import IntegrityError, OperationalError
++from sqlmodel import Session
++
++from .. import db as _dbmod
++from .. import world_sync as _sync
++from ..link_author import purge_world_link_batches
++from ..models import World
++from ..npc_group_author import purge_world_npc_batches
++from ..writes import replace_world
++from .day_runner import DayRunning, no_day_running
++
++_log = logging.getLogger(__name__)
++
++PROD_ONLY = "« Mettre à jour le monde » se lance depuis la prod."
++NO_SANDBOX = "Le bac à sable n'existe pas encore : il n'y a rien à reprendre."
++NOT_IN_SANDBOX = "« {name} » n'est pas dans le bac à sable : il a été créé en prod après la dernière copie."
++SCHEMA_DIFFERS = "Le bac à sable est en version {sandbox} et la prod en version {prod} : lance la même migration des deux côtés."
++HAS_OWN_TYPES = ("« {name} » a des types d'entité ou des prompts à lui ({labels}) : il ne peut pas encore être "
++                 "mis à jour d'un clic.")
++DAY_COMPUTING = "Dans le bac à sable, le jour {day} de {who} est en calcul : attends qu'il finisse."
++DAY_TO_READ = "Dans le bac à sable, le jour {day} de {who} n'est pas encore « Satisfaite » : termine-le d'abord."
++DAY_FAILED = "Dans le bac à sable, le jour {day} de {who} a échoué : relance-le ou abandonne-le d'abord."
++PROD_MOVED = "« {name} » a été modifié en prod depuis la dernière copie. La mise à jour effacerait ces changements."
++NEVER_COMPARED = ("Je ne sais pas si « {name} » a été modifié en prod depuis la dernière copie. "
++                  "La mise à jour effacerait ces changements.")
++NO_BACKUP = "La sauvegarde de la prod a échoué : rien n'a été changé. ({reason})"
++BUSY = "La base est occupée : rien n'a été changé. Réessaie dans un instant."
++BROKEN = "Le monde du bac à sable ne peut pas être repris tel quel : rien n'a été changé. ({reason})"
++UPDATED = "« {name} » est à jour."
++ALREADY = "« {name} » était déjà à jour."
++
++
++class SyncRefused(ValueError):
++    """Nothing was changed; the message is shown."""
++
++
++class SyncAsks(Exception):
++    """Nothing was changed; the creator must say yes first."""
++
++
++@dataclass(frozen=True)
++class Synced:
++    changed: bool
++    message: str
++
++
++def _require_prod() -> None:
++    if _dbmod.IS_SANDBOX or Path(make_url(_dbmod.DATABASE_URL).database or "") != _dbmod._PROD_DB_PATH:
++        raise SyncRefused(PROD_ONLY)
++
++
++def _no_open_day(sandbox: sqlite3.Connection, world_id: str) -> None:
++    for day, who, status in _sync.open_days(sandbox, world_id):
++        message = {"resolved": DAY_TO_READ, "flagged": DAY_FAILED}.get(status, DAY_COMPUTING)
++        raise SyncRefused(message.format(day=day, who=who))
++
++
++def _sandbox_world(prod: sqlite3.Connection, world_id: str, name: str) -> tuple[list, _sync.TableRows]:
++    """The world's rows and its drafts' users, read at one instant."""
++    path = _dbmod._SANDBOX_DB_PATH
++    if not path.is_file() or path.stat().st_size == 0:
++        raise SyncRefused(NO_SANDBOX)
++    with closing(sqlite3.connect(str(path), isolation_level=None)) as sandbox:
++        sandbox.execute("PRAGMA query_only = ON")
++        sandbox.execute("BEGIN")
++        versions = _sync.schema_version(sandbox), _sync.schema_version(prod)
++        if versions[0] != versions[1]:
++            raise SyncRefused(SCHEMA_DIFFERS.format(sandbox=versions[0], prod=versions[1]))
++        labels = {*_sync.refusing_labels(sandbox, world_id), *_sync.refusing_labels(prod, world_id)}
++        if labels:
++            raise SyncRefused(HAS_OWN_TYPES.format(name=name, labels=", ".join(sorted(labels))))
++        rows = _sync.read_world(sandbox, world_id)
++        if not rows[0].rows:
++            raise SyncRefused(NOT_IN_SANDBOX.format(name=name))
++        _no_open_day(sandbox, world_id)
++        return rows, _sync.read_rows(sandbox, "user", world_id)
++
++
++def _as_active_as(world_row: _sync.TableRows, is_active: bool) -> _sync.TableRows:
++    """The sandbox's `world` row, active in prod only if it was."""
++    at = world_row.columns.index("is_active")
++    return _sync.TableRows("world", world_row.columns, [
++        (*row[:at], int(is_active), *row[at + 1:]) for row in world_row.rows])
++
++
++def _unknown_users(prod: sqlite3.Connection, users: _sync.TableRows) -> _sync.TableRows:
++    known = {row[0] for row in prod.execute('SELECT id FROM "user"')}
++    at = users.columns.index("id")
++    return _sync.TableRows("user", users.columns, [row for row in users.rows if row[at] not in known])
++
++
++def _remember(world_id: str, value: str) -> None:
++    """The update stands without it: the next one would only ask."""
++    try:
++        _sync.remember(world_id, value)
++    except OSError:
++        _log.exception("world_sync: the digest of %s was not kept", world_id)
++
++
++def _replace(db: Session, world: World, *, even_if_moved: bool) -> Synced:
++    world_id, name, active = world.id, world.name, world.is_active
++    prod: sqlite3.Connection = db.connection().connection.driver_connection
++    rows, users = _sandbox_world(prod, world_id, name)
++    wanted, held = _sync.digest(rows), _sync.digest(_sync.read_world(prod, world_id))
++    if held == wanted:
++        _remember(world_id, wanted)
++        return Synced(False, ALREADY.format(name=name))
++    known = _sync.baselines().get(world_id)
++    if held != known and not even_if_moved:
++        raise SyncAsks((PROD_MOVED if known else NEVER_COMPARED).format(name=name))
++    try:
++        _sync.take_backup()
++    except (OSError, sqlite3.Error) as exc:
++        raise SyncRefused(NO_BACKUP.format(reason=exc)) from exc
++    parts = [_unknown_users(prod, users), _as_active_as(rows[0], active), *rows[1:]]
++    replace_world(world_id, [(part.table, part.columns, part.rows) for part in parts], db)
++    purge_world_link_batches(world_id, db)
++    purge_world_npc_batches(world_id, db)
++    db.commit()
++    _remember(world_id, wanted)
++    return Synced(True, UPDATED.format(name=name))
++
++
++def update_world(db: Session, world: World, *, even_if_moved: bool = False) -> Synced:
++    """Replace `world` in prod by the sandbox's. `SyncRefused` and `SyncAsks`
++    leave prod as it was."""
++    _require_prod()
++    try:
++        with no_day_running():
++            return _replace(db, world, even_if_moved=even_if_moved)
++    except DayRunning as exc:
++        raise SyncRefused(str(exc)) from exc
++    except OperationalError as exc:
++        _log.warning("world_sync: %s", exc)
++        raise SyncRefused(BUSY) from exc
++    except IntegrityError as exc:
++        _log.exception("world_sync: the sandbox's rows do not stand in prod")
++        raise SyncRefused(BROKEN.format(reason=exc.orig)) from exc
++    finally:
++        db.rollback()
+diff --git a/src/world_engine/world_sync.py b/src/world_engine/world_sync.py
+new file mode 100644
+index 0000000..aa12a97
+--- /dev/null
++++ b/src/world_engine/world_sync.py
+@@ -0,0 +1,184 @@
++"""What « Mettre à jour le monde » reads and keeps: a world's rows from either file, their digest, the digest prod had when both sides were last equal, and the copy of prod taken before each update (TICKET-0135; INV-76).
++
++The tables of a world are the ones `delete_world_cascade` names, so a table
++its check (`world_cascade.py`) makes it name is carried too. The agents'
++staging tables are not: they are never read back. `user` rows are global;
++only those a world's drafts point at are read.
++
++`world_sync.json`, beside the sandbox's database, holds one digest per
++world. It is written when both sides are equal: after « Recopier » and after
++an update. A prod world whose digest is neither that one nor the sandbox's
++was changed in prod meanwhile. Browsing choices of the cockpit (the active
++world, the active character) are left out of the digest.
++
++Reads go through plain `sqlite3` connections: the values travel as stored.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import sqlite3
++from contextlib import closing
++from dataclasses import dataclass
++from datetime import UTC, datetime
++from pathlib import Path
++from typing import Optional
++
++from sqlalchemy.engine import make_url
++
++from . import db as _dbmod
++from .writes.worlds import _DIRECT_WORLD_SCOPED_DELETES, _REFUSING_TABLES, _SUBQUERY_SCOPED_DELETES
++
++BASELINE_FILENAME = "world_sync.json"
++BACKUP_FOLDER = "avant-mise-a-jour"
++BACKUPS_KEPT = 5
++_NOT_COMPARED = ("is_active", "active_pc_id", "updated_at")  # of the `world` row
++
++
++@dataclass(frozen=True)
++class TableRows:
++    table: str
++    columns: tuple[str, ...]
++    rows: list[tuple]
++
++
++def _where(table: str) -> str:
++    """The clause naming a world's rows of `table`; one `?`, the world id."""
++    if table == "world":
++        return "id = ?"
++    if table == "user":
++        return "id IN (SELECT user_id FROM pc_draft WHERE world_id = ?)"
++    for child, column, parent in _SUBQUERY_SCOPED_DELETES:
++        if child == table:
++            return f'"{column}" IN (SELECT id FROM "{parent}" WHERE world_id = ?)'
++    return "world_id = ?"
++
++
++def world_tables() -> tuple[str, ...]:
++    """Every table an update carries, `world` first."""
++    return ("world", *_DIRECT_WORLD_SCOPED_DELETES, *(child for child, _c, _p in _SUBQUERY_SCOPED_DELETES))
++
++
++def read_rows(connection: sqlite3.Connection, table: str, world_id: str) -> TableRows:
++    columns = tuple(sorted(row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')))
++    if not columns:
++        raise sqlite3.OperationalError(f"no such table: {table}")
++    named = ", ".join(f'"{c}"' for c in columns)
++    rows = connection.execute(f'SELECT {named} FROM "{table}" WHERE {_where(table)} ORDER BY id', (world_id,)).fetchall()
++    return TableRows(table, columns, [tuple(row) for row in rows])
++
++
++def read_world(connection: sqlite3.Connection, world_id: str) -> list[TableRows]:
++    return [read_rows(connection, table, world_id) for table in world_tables()]
++
++
++def digest(world: list[TableRows]) -> str:
++    """One hash of every row, whatever the order the columns were made in."""
++    total = hashlib.sha256()
++    for part in world:
++        kept = [i for i, c in enumerate(part.columns) if part.table != "world" or c not in _NOT_COMPARED]
++        total.update(repr((part.table, [part.columns[i] for i in kept])).encode())
++        for row in part.rows:
++            total.update(repr([row[i] for i in kept]).encode())
++    return total.hexdigest()
++
++
++def refusing_labels(connection: sqlite3.Connection, world_id: str) -> list[str]:
++    """The runtime types and own prompts of a world: it cannot be replaced
++    while it holds one, as it cannot be deleted (TICKET-0096)."""
++    return [row[0] for table, label, _children, _message in _REFUSING_TABLES for row in connection.execute(
++        f'SELECT "{label}" FROM "{table}" WHERE world_id = ? ORDER BY 1', (world_id,))]
++
++
++def open_days(connection: sqlite3.Connection, world_id: str) -> list[tuple]:
++    """`(day number, character, status)` of the world's days neither
++    published nor abandoned."""
++    return connection.execute(
++        "SELECT b.day_number, e.name, p.status FROM pass_play p JOIN batch b ON b.id = p.batch_id "
++        "JOIN session s ON s.id = b.session_id LEFT JOIN entity e ON e.id = p.character_id "
++        "WHERE s.world_id = ? AND p.published_at IS NULL AND p.status != 'abandoned' "
++        "ORDER BY p.submitted_at, p.id", (world_id,)).fetchall()
++
++
++def schema_version(connection: sqlite3.Connection) -> Optional[str]:
++    row = connection.execute("SELECT static_version FROM schema_meta").fetchone()
++    return row[0] if row else None
++
++
++# --- the digest both sides last had -------------------------------------------
++
++def baseline_path() -> Path:
++    return _dbmod._SANDBOX_DB_PATH.parent / BASELINE_FILENAME
++
++
++def baselines() -> dict[str, str]:
++    """World id -> digest; empty when there is no file or it is unreadable
++    (every world then reads as never compared: the creator is asked)."""
++    try:
++        kept = json.loads(baseline_path().read_text(encoding="utf-8"))
++    except (OSError, ValueError):
++        return {}
++    return kept if isinstance(kept, dict) else {}
++
++
++def _write_baselines(kept: dict[str, str]) -> None:
++    path = baseline_path()
++    partial = path.with_suffix(".tmp")
++    partial.write_text(json.dumps(kept, indent=1, sort_keys=True), encoding="utf-8")
++    os.replace(partial, path)
++
++
++def remember(world_id: str, value: str) -> None:
++    _write_baselines({**baselines(), world_id: value})
++
++
++def _digests(path: Path) -> dict[str, tuple[str, str]]:
++    """World id -> (name, digest), of a whole file."""
++    with closing(sqlite3.connect(str(path))) as connection:
++        worlds = connection.execute("SELECT id, name FROM world ORDER BY name").fetchall()
++        return {world_id: (name, digest(read_world(connection, world_id))) for world_id, name in worlds}
++
++
++def remember_copy() -> None:
++    """After « Recopier »: every world is equal on both sides."""
++    _write_baselines({world_id: value for world_id, (_n, value) in _digests(_dbmod._SANDBOX_DB_PATH).items()})
++
++
++def ahead_in_sandbox() -> list[str]:
++    """The names of the sandbox's worlds that hold something prod was never
++    given: « Recopier » would erase it."""
++    path = _dbmod._SANDBOX_DB_PATH
++    if not path.is_file() or path.stat().st_size == 0:
++        return []
++    kept = baselines()
++    return [name for world_id, (name, value) in _digests(path).items() if kept.get(world_id) != value]
++
++
++# --- the copy taken before ------------------------------------------------------
++
++def backup_dir() -> Path:
++    return Path(make_url(_dbmod.DATABASE_URL).database).parent / "backups" / BACKUP_FOLDER
++
++
++def backups() -> list[Path]:
++    """The copies taken before an update, the newest first."""
++    return sorted(backup_dir().glob("prod.*.db"), reverse=True)
++
++
++def take_backup() -> Path:
++    """Copy the whole live database, then keep the last `BACKUPS_KEPT`. In a
++    folder of its own: `scripts/backup.py` prunes the one above."""
++    folder = backup_dir()
++    folder.mkdir(parents=True, exist_ok=True)
++    path = folder / f"prod.{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}.db"
++    partial = path.with_suffix(".tmp")
++    partial.unlink(missing_ok=True)
++    with closing(sqlite3.connect(make_url(_dbmod.DATABASE_URL).database)) as source, \
++            closing(sqlite3.connect(str(partial))) as target:
++        source.backup(target)
++    os.replace(partial, path)
++    for old in backups()[BACKUPS_KEPT:]:
++        old.unlink(missing_ok=True)
++    return path
+diff --git a/src/world_engine/writes/__init__.py b/src/world_engine/writes/__init__.py
+index e881527..83db73b 100644
+--- a/src/world_engine/writes/__init__.py
++++ b/src/world_engine/writes/__init__.py
+@@ -78,7 +78,8 @@ Layout, by canon domain:
+                           `set_sorte_status`, `ensure_domain_type`
+                           (TICKET-0114, BRIEF-0114-A).
+     worlds.py           — `delete_world_cascade` (the sole delete-side
+-                          helper, wildcard-allowed in canon_write_policy.txt).
++                          helper, wildcard-allowed in canon_write_policy.txt);
++                          `replace_world` (TICKET-0135, BRIEF-0135-A).
+ 
+ This module re-exports the ENTIRE former public surface of the flat
+ `writes.py` — every import site elsewhere in the codebase
+@@ -237,7 +238,7 @@ from .relations import (
+     write_oriented_relations,
+     write_relation,
+ )
+-from .worlds import WorldDeleteRefused, delete_world_cascade
++from .worlds import WorldDeleteRefused, delete_world_cascade, replace_world
+ 
+ __all__ = [
+     "write_relation",
+@@ -256,6 +257,7 @@ __all__ = [
+     "StateChangeSpec",
+     "write_prompt_version",
+     "delete_world_cascade",
++    "replace_world",
+     "WorldDeleteRefused",
+     "KNOWLEDGE_LEVELS",
+     "KNOWLEDGE_LEVEL_LADDER",
+diff --git a/src/world_engine/writes/worlds.py b/src/world_engine/writes/worlds.py
+index 72101e4..03f773c 100644
+--- a/src/world_engine/writes/worlds.py
++++ b/src/world_engine/writes/worlds.py
+@@ -20,6 +20,10 @@ any delete (TICKET-0096, D1 and E1).
+ `tooling/verify/checks/world_cascade.py` keeps these three lists equal to
+ the world-reaching tables of the schema — a new world-scoped table is a red
+ gate until it is named here.
++
++`replace_world` (TICKET-0135, INV-76) deletes nothing by itself: it calls
++the cascade, then writes the world's rows as the sandbox holds them, in the
++same transaction. Its one caller is `cockpit/world_sync.py`.
+ """
+ 
+ from __future__ import annotations
+@@ -169,3 +173,20 @@ def delete_world_cascade(world_id: str, db: Session) -> None:
+ 
+     # The world row itself, last.
+     db.execute(text("DELETE FROM world WHERE id = :wid"), params)
++
++
++def replace_world(world_id: str, rows: list[tuple[str, tuple[str, ...], list[tuple]]], db: Session) -> None:
++    """Put `(table, columns, rows)` in the place of everything `world_id`
++    holds, ids included. Values are written as given, past every writer: they
++    were written by them on the other side. Commit-free: the foreign keys,
++    deferred by the cascade, are judged by the caller's commit."""
++    delete_world_cascade(world_id, db)
++    for table, columns, values in rows:
++        if not values:
++            continue
++        names = ", ".join(f'"{column}"' for column in columns)
++        marks = ", ".join(f":p{i}" for i in range(len(columns)))
++        db.execute(
++            text(f'INSERT INTO "{table}" ({names}) VALUES ({marks})'),
++            [{f"p{i}": value for i, value in enumerate(row)} for row in values],
++        )
+diff --git a/tooling/verify/canon_write_policy.txt b/tooling/verify/canon_write_policy.txt
+index 797eb0c..557fe04 100644
+--- a/tooling/verify/canon_write_policy.txt
++++ b/tooling/verify/canon_write_policy.txt
+@@ -110,6 +110,8 @@ src/world_engine/writes/goals_agendas.py::write_agenda_status  agenda
+ src/world_engine/writes/goals_agendas.py::write_goal_agenda_link goal_agenda_link
+ src/world_engine/writes/goals_agendas.py::detach_goal_agenda_link goal_agenda_link
+ src/world_engine/writes/worlds.py::delete_world_cascade         *
++# TICKET-0135, BRIEF-0135-A: replace_world writes one world's rows as the sandbox holds them, right after the cascade and in its transaction; every table the cascade names, `world` and the missing `user` rows. One caller, cockpit/world_sync.py, prod only, on the creator's click (INV-76).
++src/world_engine/writes/worlds.py::replace_world                *
+ # TICKET-0037, BRIEF-0037-a: _purge_closed_batches is a generic, model-
+ # parametrized retention-purge helper shared by both staging agents'
+ # startup purge wrappers (cockpit/app.py). It never writes a CANON table —
+diff --git a/tooling/verify/checks/corpus_gate.py b/tooling/verify/checks/corpus_gate.py
+index 77585bc..ef4cb70 100644
+--- a/tooling/verify/checks/corpus_gate.py
++++ b/tooling/verify/checks/corpus_gate.py
+@@ -64,6 +64,9 @@ SLOW_CHECK_TIMEOUTS = {
+     # Timed out once under /verify during TICKET-0123. Measured
+     # 9.2-9.4 s alone.
+     "event_analyzer.py": 30,
++    # TICKET-0135: some twenty real updates of a whole world on two files.
++    # Measured 6.3 s in the chat's container, not on Nia's machine.
++    "world_sync.py": 30,
+ }
+ 
+ MODULE_RE = re.compile(r"No module named '([^']+)'")
+diff --git a/tooling/verify/checks/llm_parse_chokepoint.py b/tooling/verify/checks/llm_parse_chokepoint.py
+index 61526e1..5a58f1e 100644
+--- a/tooling/verify/checks/llm_parse_chokepoint.py
++++ b/tooling/verify/checks/llm_parse_chokepoint.py
+@@ -52,6 +52,8 @@ PERMANENT_ALLOW: dict[str, str] = {
+         "Ollama /v1/systemone transport envelope — transport-only per CLAUDE.md",
+     "src/world_engine/ollama_client.py::chat_stream":
+         "Ollama streaming NDJSON transport envelope — transport-only per CLAUDE.md",
++    "src/world_engine/world_sync.py::baselines":
++        "world_sync.json, the digests the engine itself wrote (TICKET-0135) — an unreadable file reads as empty",
+ }
+ 
+ # Model-output parse sites TICKET-0027 stage e migrated onto llm_parse.py.
+diff --git a/tooling/verify/checks/single_canon_write.py b/tooling/verify/checks/single_canon_write.py
+index 889e78c..ff680cb 100644
+--- a/tooling/verify/checks/single_canon_write.py
++++ b/tooling/verify/checks/single_canon_write.py
+@@ -51,7 +51,9 @@ CLAUDE.md, TICKET-0071 BRIEF-0071-a); any new hard-delete path must be
+ named here, never added silently. The list: `delete_world_cascade`
+ (broadest — every row scoped to a world, world row included; it refuses,
+ 409 at the route, a world holding an `entity_type` or its own
+-`prompt_template` — TICKET-0096, BRIEF-0096-B);
++`prompt_template` — TICKET-0096, BRIEF-0096-B; since TICKET-0135,
++BRIEF-0135-A, `replace_world` calls it too, then writes the same world as
++the sandbox holds it, in the same transaction — INV-76);
+ `purge_world_link_batches` / `purge_world_npc_batches` (TICKET-0096,
+ BRIEF-0096-B — a deleted world's ephemeral staging rows, called only by
+ the world delete route, after the cascade);
+diff --git a/tooling/verify/checks/world_sync.py b/tooling/verify/checks/world_sync.py
+new file mode 100644
+index 0000000..d14a8d8
+--- /dev/null
++++ b/tooling/verify/checks/world_sync.py
+@@ -0,0 +1,332 @@
++"""G1 check for TICKET-0135 (BRIEF-0135-A) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
++
++Two real files under a temp home, `db._PROD_DB_PATH` and `db._SANDBOX_DB_PATH`
++pointed at them, `world_cascade.py`'s fixture (a row in every table of a
++world) in both; the route is called through `TestClient(app)`.
++
++WS1 -- whole. The tables carried are the cascade's, plus `world`. After an
++   update every one of them holds in prod, for that world, the very rows of
++   the sandbox (added, changed and deleted ones), and prod's digest is the
++   sandbox's; the world stays active in prod whatever it is in the sandbox;
++   a player born in the sandbox comes with his draft; the other world,
++   `prompt_template`, the prod-only user and the sandbox's file are as they
++   were; `foreign_key_check` is empty. A second click changes nothing and
++   takes no backup.
++WS2 -- refused, prod's rows, digests and backups unchanged: a sandbox day
++   computing, to read, or failed (an abandoned one passes; WS1's are published); a
++   world of its own types, on either side; a schema that differs; no
++   sandbox; a world the sandbox lacks; a day running in prod; a sandbox row
++   whose foreign key leads nowhere; a failed backup; a database held by
++   another writer; a cockpit that is not prod.
++WS3 -- asked. A prod world changed since both sides were equal answers
++   `ask`, changing nothing; `even_if_moved` then replaces it. The active
++   character chosen in prod is no change. Without a digest, it asks too.
++WS4 -- the copy of prod is taken before the first write, holds prod as it
++   was, sits in a folder `scripts/backup.py` does not prune, and five are
++   kept.
++WS5 -- one door (AST). `replace_world` is called by `cockpit/world_sync.py`
++   alone; `update_world` starts with `_require_prod()` and is called by its
++   route alone; no `commit(` comes before `take_backup(` in `_replace`.
++"""
++from __future__ import annotations
++
++import ast
++import os
++import pathlib
++import sqlite3
++import sys
++import tempfile
++from contextlib import closing
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++PKG = ROOT / "src" / "world_engine"
++HOME = pathlib.Path(tempfile.mkdtemp()) / ".world_engine"
++PROD, SANDBOX = HOME / "world_engine.db", HOME / "sandbox" / "world_engine_sandbox.db"
++SANDBOX.parent.mkdir(parents=True)
++os.environ["WORLD_ENGINE_DATABASE_URL"] = f"sqlite:///{PROD}"
++os.environ["WORLD_ENGINE_ENV"] = "test"
++sys.path[:0] = [str(ROOT / "src"), str(pathlib.Path(__file__).resolve().parent)]
++
++FAILURES: list[str] = []
++ROUTE = "/api/monde/mettre-a-jour"
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++def sql(path: pathlib.Path, *statements: str) -> None:
++    with closing(sqlite3.connect(path)) as con, con:
++        for statement in statements:
++            con.execute(statement)
++
++
++def world(path: pathlib.Path, world_id: str = "w") -> dict:
++    from world_engine.world_sync import read_world
++
++    with closing(sqlite3.connect(path)) as con:
++        return {part.table: (part.columns, part.rows) for part in read_world(con, world_id)}
++
++
++def hashed(path: pathlib.Path, world_id: str = "w") -> str:
++    from world_engine.world_sync import digest, read_world
++
++    with closing(sqlite3.connect(path)) as con:
++        return digest(read_world(con, world_id))
++
++
++def everything(path: pathlib.Path) -> str:
++    with closing(sqlite3.connect(path)) as con:
++        return "\n".join(con.iterdump())
++
++
++def recopy() -> None:
++    """Both sides equal, as « Recopier » leaves them."""
++    from world_engine.sandbox import copy_prod_into_sandbox
++    from world_engine.world_sync import remember_copy
++
++    copy_prod_into_sandbox(PROD, SANDBOX)
++    remember_copy()
++
++
++def build():
++    """Worlds `w` (active) and `other` in prod, days published; the client."""
++    from fastapi.testclient import TestClient
++    from sqlmodel import SQLModel
++
++    import world_cascade as fixture
++    import world_engine.db as dbmod
++    import world_engine.models  # noqa: F401
++    from world_engine.cockpit.app import app
++    from world_engine.schema_version import EXPECTED_STATIC_SCHEMA_VERSION
++
++    dbmod._PROD_DB_PATH, dbmod._SANDBOX_DB_PATH = PROD, SANDBOX
++    SQLModel.metadata.create_all(dbmod.engine)
++    for world_id in ("w", "other"):
++        fixture._build_world(dbmod.engine, world_id)
++    sql(PROD, "UPDATE world SET is_active = 1 WHERE id = 'w'",
++        "UPDATE pass_play SET status = 'resolved', published_at = '2026-01-02 00:00:00'",
++        f"INSERT INTO schema_meta (id, static_version) VALUES (1, '{EXPECTED_STATIC_SCHEMA_VERSION}')",
++        "INSERT INTO prompt_template (id, name, usage) VALUES ('shared', 'p', 'fixture')",
++        "INSERT INTO user (id, name, role) VALUES ('prod-only', 'P', 'player')")
++    recopy()
++    return TestClient(app, base_url="http://127.0.0.1")
++
++
++def play() -> None:
++    """What days in the sandbox leave: rows added, changed, removed."""
++    sql(SANDBOX, "INSERT INTO entity (id, world_id, type, name) VALUES ('née', 'w', 'character', 'Née')",
++        "INSERT INTO character (id, world_id, character_type) VALUES ('née', 'w', 'player')",
++        "UPDATE fact SET content = 'c''est l''été' WHERE id = 'fa-w'",
++        "DELETE FROM npc_price WHERE id = 'np-w'",
++        "INSERT INTO user (id, name, role) VALUES ('u-née', 'Joueuse', 'player')",
++        "INSERT INTO pc_draft (id, world_id, user_id, status) VALUES ('d-née', 'w', 'u-née', 'draft')",
++        "UPDATE world SET is_active = 0, active_pc_id = 'née', description = 'vécu' WHERE id = 'w'",
++        "UPDATE entity SET name = 'ailleurs' WHERE id = 'other-char'",
++        "UPDATE prompt_template SET name = 'bac' WHERE id = 'shared'")
++
++
++def click(client, **body) -> tuple[int, dict]:
++    answer = client.post(ROUTE, json=body)
++    return answer.status_code, answer.json()
++
++
++def rule_ws1(client) -> None:
++    import world_cascade as fixture
++    from world_engine.world_sync import backups, world_tables
++    from world_engine.writes import worlds
++
++    named = set(worlds._DIRECT_WORLD_SCOPED_DELETES) | {c for c, _f, _p in worlds._SUBQUERY_SCOPED_DELETES}
++    if set(world_tables()) != named | {"world"} or len(world_tables()) != len(named) + 1:
++        fail("WS1: the tables carried are not the cascade's")
++    empty = [t for t, (_c, rows) in world(PROD).items() if not rows]
++    if empty or not {t for t, _r in fixture._FIXTURE} - set(world_tables()) <= set(fixture._STAGING_TABLES):
++        fail(f"WS1 vacuous: no row in {empty}")
++    play()
++    other, sandbox = world(PROD, "other"), everything(SANDBOX)
++    status, answer = click(client)
++    if (status, answer) != (200, {"ok": True, "changed": True, "message": "« w » est à jour."}):
++        fail(f"WS1: the update answered {status} {answer}")
++    got, want = world(PROD), world(SANDBOX)
++    for table in want:
++        if table != "world" and got[table] != want[table]:
++            fail(f"WS1: {table} differs after the update")
++    if hashed(PROD) != hashed(SANDBOX):
++        fail("WS1: the digests differ after the update")
++    with closing(sqlite3.connect(PROD)) as con:
++        row = con.execute("SELECT is_active, active_pc_id, description FROM world WHERE id = 'w'").fetchone()
++        if row != (1, "née", "vécu"):
++            fail(f"WS1: the world's row is {row}")
++        users = {r[0] for r in con.execute("SELECT id FROM user")}
++        if not {"u-née", "prod-only", "u-w", "u-other"} <= users:
++            fail(f"WS1: the users are {sorted(users)}")
++        if con.execute("SELECT name FROM prompt_template WHERE id = 'shared'").fetchone() != ("p",):
++            fail("WS1: a shared prompt was carried")
++        if con.execute("PRAGMA foreign_key_check").fetchall():
++            fail("WS1: foreign keys are broken")
++    if world(PROD, "other") != other:
++        fail("WS1: another world changed")
++    if everything(SANDBOX) != sandbox:
++        fail("WS1: the sandbox's file changed")
++    before, kept = everything(PROD), backups()
++    if click(client) != (200, {"ok": True, "changed": False, "message": "« w » était déjà à jour."}):
++        fail("WS1: a second click does not say the world was up to date")
++    if everything(PROD) != before or backups() != kept:
++        fail("WS1: a second click changed something")
++
++
++def _refused(client, label: str, needle: str) -> None:
++    from world_engine.world_sync import backups, baselines
++
++    before = everything(PROD), baselines(), backups()
++    status, answer = click(client)
++    if status != 409 or needle not in str(answer.get("detail")):
++        fail(f"WS2: {label} -> {status} {answer}")
++    if (everything(PROD), baselines(), backups()) != before:
++        fail(f"WS2: {label} changed something")
++
++
++def rule_ws2(client) -> None:
++    import world_engine.db as dbmod
++    from world_engine import world_sync
++    from world_engine.cockpit.day_runner import no_day_running
++
++    changed = "UPDATE entity SET name = 'autre' WHERE id = 'w-char'"
++    days = "UPDATE pass_play SET status = '{}', published_at = NULL WHERE id = 'pp-w'"
++    own_type = ("INSERT INTO entity_type (id, world_id, name, slug, physical_table) "
++                "VALUES ('et', 'w', 'Navire', 'navire', 'ext_navire')")
++    cases = [("a day waiting", days.format("submitted"), "en calcul"),
++             ("a day computing", days.format("resolving"), "en calcul"),
++             ("a day to read", days.format("resolved"), "Satisfaite"),
++             ("a failed day", days.format("flagged"), "a échoué"),
++             ("a world of its own types", own_type, "Navire"),
++             ("another schema", "UPDATE schema_meta SET static_version = 'v0'", "version v0"),
++             ("a row that leads nowhere", "UPDATE relation SET entity_b_id = 'personne' WHERE id = 'rel-w'", "tel quel"),
++             ("a world the sandbox lacks", "UPDATE world SET id = 'x' WHERE id = 'w'", "n'est pas dans")]
++    for label, statement, needle in cases:
++        recopy()
++        sql(SANDBOX, changed, statement)
++        if label == "a row that leads nowhere":  # the backup it took is rightly kept
++            before = everything(PROD)
++            status, answer = click(client)
++            if status != 409 or needle not in answer["detail"] or everything(PROD) != before:
++                fail(f"WS2: {label} -> {status} {answer}")
++            continue
++        _refused(client, label, needle)
++    recopy()
++    sql(SANDBOX, changed)
++    sql(PROD, own_type)
++    _refused(client, "a prod world of its own types", "Navire")
++    sql(PROD, "DELETE FROM entity_type")
++    with no_day_running():
++        _refused(client, "a day running in prod", "en calcul")
++    dbmod.IS_SANDBOX = True
++    _refused(client, "the sandbox's cockpit", "depuis la prod")
++    dbmod.IS_SANDBOX, dbmod._PROD_DB_PATH = False, HOME / "ailleurs.db"
++    _refused(client, "a cockpit on another file", "depuis la prod")
++    dbmod._PROD_DB_PATH = PROD
++    real = world_sync.take_backup
++    world_sync.take_backup = lambda: (_ for _ in ()).throw(OSError("disque plein"))
++    _refused(client, "a failed backup", "disque plein")
++    world_sync.take_backup = real
++    before = hashed(PROD)
++    with closing(sqlite3.connect(PROD, isolation_level=None)) as writer:
++        writer.execute("BEGIN IMMEDIATE")
++        status, answer = click(client)
++        writer.execute("ROLLBACK")
++    if status != 409 or "occupée" not in answer["detail"] or hashed(PROD) != before:
++        fail(f"WS2: a busy database -> {status} {answer}")
++    SANDBOX.rename(SANDBOX.with_suffix(".away"))
++    _refused(client, "no sandbox", "n'existe pas encore")
++    SANDBOX.with_suffix(".away").rename(SANDBOX)
++    recopy()
++    sql(SANDBOX, changed, days.format("abandoned"))
++    if click(client)[1].get("changed") is not True:
++        fail("WS2: an abandoned day does not pass")
++
++
++def rule_ws3(client) -> None:
++    from world_engine.world_sync import baseline_path
++
++    recopy()
++    sql(SANDBOX, "UPDATE entity SET name = 'bac' WHERE id = 'w-char'")
++    sql(PROD, "UPDATE world SET active_pc_id = NULL, updated_at = '2030-01-01 00:00:00' WHERE id = 'w'")
++    if click(client)[1].get("changed") is not True:
++        fail("WS3: the character chosen in prod counts as a change")
++    for label, prepare, needle in (
++            ("a prod world changed", lambda: sql(PROD, "UPDATE entity SET name = 'main' WHERE id = 'w-loc'"), "a été modifié"),
++            ("no digest", lambda: baseline_path().unlink(), "Je ne sais pas")):
++        recopy()
++        sql(SANDBOX, f"UPDATE entity SET name = '{label}' WHERE id = 'w-char'")
++        prepare()
++        before = everything(PROD)
++        status, answer = click(client)
++        if status != 200 or answer.get("ask") is not True or answer.get("ok") or needle not in answer["message"]:
++            fail(f"WS3: {label} -> {status} {answer}")
++        if everything(PROD) != before:
++            fail(f"WS3: {label}: changed before she said yes")
++        if click(client, even_if_moved=True)[1].get("changed") is not True or hashed(PROD) != hashed(SANDBOX):
++            fail(f"WS3: {label}: her yes does not update")
++
++
++def rule_ws4(client) -> None:
++    from world_engine.world_sync import backup_dir, backups
++
++    for turn in range(7):
++        sql(SANDBOX, f"UPDATE entity SET name = 'tour {turn}' WHERE id = 'w-char'")
++        before = everything(PROD)
++        if click(client)[1].get("changed") is not True:
++            fail(f"WS4: update {turn} did not pass")
++        elif everything(backups()[0]) != before:
++            fail("WS4: the copy is not prod as it was")
++    if len(backups()) != 5 or list(backup_dir().glob("*.tmp")):
++        fail(f"WS4: {len(backups())} copies kept")
++    if backup_dir() != HOME / "backups" / "avant-mise-a-jour" or list((HOME / "backups").glob("world_engine_*.db")):
++        fail("WS4: the copies sit where backup.py prunes")
++
++
++def _calls(tree: ast.AST) -> list[str]:
++    return [getattr(n.func, "id", getattr(n.func, "attr", "")) for n in ast.walk(tree) if isinstance(n, ast.Call)]
++
++
++def rule_ws5() -> None:
++    callers: dict[str, set[str]] = {"replace_world": set(), "update_world": set()}
++    for path in PKG.rglob("*.py"):
++        for name in _calls(ast.parse(path.read_text(encoding="utf-8"))):
++            if name in callers:
++                callers[name].add(path.relative_to(PKG).as_posix())
++    if callers != {"replace_world": {"cockpit/world_sync.py"}, "update_world": {"cockpit/routes/world_sync.py"}}:
++        fail(f"WS5: the callers are {callers}")
++    tree = ast.parse((PKG / "cockpit" / "world_sync.py").read_text(encoding="utf-8"))
++    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
++    if ast.unparse(functions["update_world"].body[1]) != "_require_prod()":
++        fail("WS5: update_world does not start with _require_prod()")
++    lines = {name: [n.lineno for n in ast.walk(functions["_replace"]) if isinstance(n, ast.Call)
++                    and getattr(n.func, "id", getattr(n.func, "attr", "")) == name]
++             for name in ("take_backup", "replace_world", "commit")}
++    if [len(v) for v in lines.values()] != [1, 1, 1] or not lines["take_backup"] < lines["replace_world"] < lines["commit"]:
++        fail(f"WS5: the order is {lines}")
++
++
++def main() -> int:
++    client = build()
++    for rule in (rule_ws1, rule_ws2, rule_ws3, rule_ws4):
++        try:
++            rule(client)
++        except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++            fail(f"{rule.__name__} crashed: {exc!r}")
++    for rule in (rule_ws5,):
++        try:
++            rule()
++        except Exception as exc:  # noqa: BLE001
++            fail(f"{rule.__name__} crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        return 1
++    print("PASS: world_sync -- WS1-WS5: prod takes the sandbox's whole world or nothing, after a copy of itself, from one door")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())

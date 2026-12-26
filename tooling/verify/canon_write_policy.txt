@@ -110,6 +110,8 @@ src/world_engine/writes/goals_agendas.py::write_agenda_status  agenda
 src/world_engine/writes/goals_agendas.py::write_goal_agenda_link goal_agenda_link
 src/world_engine/writes/goals_agendas.py::detach_goal_agenda_link goal_agenda_link
 src/world_engine/writes/worlds.py::delete_world_cascade         *
+# TICKET-0135, BRIEF-0135-A: replace_world writes one world's rows as the sandbox holds them, right after the cascade and in its transaction; every table the cascade names, `world` and the missing `user` rows. One caller, cockpit/world_sync.py, prod only, on the creator's click (INV-76).
+src/world_engine/writes/worlds.py::replace_world                *
 # TICKET-0037, BRIEF-0037-a: _purge_closed_batches is a generic, model-
 # parametrized retention-purge helper shared by both staging agents'
 # startup purge wrappers (cockpit/app.py). It never writes a CANON table —

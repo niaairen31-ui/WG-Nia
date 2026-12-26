@@ -1,0 +1,32 @@
+{
+  "ticket": "TICKET-0135-world-sync",
+  "when": "2026-12-26T00:27:51.331244+00:00",
+  "green": true,
+  "checks": [
+    {
+      "check": "world_sync.py",
+      "status": "PASS",
+      "msg": "PASS: world_sync -- WS1-WS7: prod takes the sandbox's whole world or nothing, after a copy of itself, from one door"
+    },
+    {
+      "check": "world_sync_ui.py",
+      "status": "PASS",
+      "msg": "PASS: world_sync_ui -- WU1-WU4: one click in prod's header, one dialog, one yes"
+    },
+    {
+      "check": "world_cascade.py",
+      "status": "PASS",
+      "msg": "PASS: world_cascade -- every world-scoped table is deleted or guarded; a populated world deletes under FK enforcement; refusals delete nothing"
+    },
+    {
+      "check": "single_canon_write.py",
+      "status": "PASS",
+      "msg": "PASS: no canon write outside a sanctioned site"
+    },
+    {
+      "check": "corpus_gate.py",
+      "status": "PASS",
+      "msg": "PASS: corpus_gate \u2014 223 check(s) discovered, 223 executed, 223 passed"
+    }
+  ]
+}

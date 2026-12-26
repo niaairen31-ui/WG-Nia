@@ -4,7 +4,9 @@ Copies `~/.world_engine/world_engine.db` into
 `~/.world_engine/sandbox/world_engine_sandbox.db` through SQLite's online
 backup API (TICKET-0132). Refuses while a cockpit answers on the sandbox
 port, and asks for « OUI » before replacing anything. Prod is only read. The days'
-snapshots (TICKET-0134) go with the days they belong to.
+snapshots (TICKET-0134) go with the days they belong to. Names first the
+worlds that hold something « Mettre à jour le monde » has not given to prod:
+the copy erases it (TICKET-0135).
 
 Usage
 -----
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -39,6 +42,18 @@ from world_engine.sandbox import (  # noqa: E402
     SandboxCopyRefused,
     copy_prod_into_sandbox,
 )
+from world_engine.world_sync import ahead_in_sandbox, remember_copy  # noqa: E402
+
+
+def _warn_ahead() -> None:
+    try:
+        names = ahead_in_sandbox()
+    except sqlite3.Error as exc:  # an older or damaged sandbox: say so, never block the copy
+        print(f"  Attention   : je n'ai pas pu lire le bac à sable actuel ({exc}).")
+        return
+    if names:
+        print(f"  Attention   : pas encore repris en prod : {', '.join(names)}.")
+        print("                Recopier l'efface. Pour le garder : « Mettre à jour le monde » dans la prod d'abord.")
 
 
 def main() -> None:
@@ -72,6 +87,7 @@ def main() -> None:
 
     print(f"  Prod        : {_PROD_DB_PATH}")
     print(f"  Bac à sable : {_SANDBOX_DB_PATH}")
+    _warn_ahead()
 
     if not args.oui:
         answer = input("Tape OUI pour remplacer le bac à sable par une copie de la prod : ")
@@ -85,6 +101,7 @@ def main() -> None:
         print(str(exc))
         sys.exit(1)
     drop_all()  # the days they belong to are gone
+    remember_copy()
     print(f"Bac à sable recopié : {result['worlds']} monde(s).")
 
 

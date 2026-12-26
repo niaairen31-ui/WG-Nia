@@ -20,6 +20,10 @@ any delete (TICKET-0096, D1 and E1).
 `tooling/verify/checks/world_cascade.py` keeps these three lists equal to
 the world-reaching tables of the schema — a new world-scoped table is a red
 gate until it is named here.
+
+`replace_world` (TICKET-0135, INV-76) deletes nothing by itself: it calls
+the cascade, then writes the world's rows as the sandbox holds them, in the
+same transaction. Its one caller is `cockpit/world_sync.py`.
 """
 
 from __future__ import annotations
@@ -169,3 +173,20 @@ def delete_world_cascade(world_id: str, db: Session) -> None:
 
     # The world row itself, last.
     db.execute(text("DELETE FROM world WHERE id = :wid"), params)
+
+
+def replace_world(world_id: str, rows: list[tuple[str, tuple[str, ...], list[tuple]]], db: Session) -> None:
+    """Put `(table, columns, rows)` in the place of everything `world_id`
+    holds, ids included. Values are written as given, past every writer: they
+    were written by them on the other side. Commit-free: the foreign keys,
+    deferred by the cascade, are judged by the caller's commit."""
+    delete_world_cascade(world_id, db)
+    for table, columns, values in rows:
+        if not values:
+            continue
+        names = ", ".join(f'"{column}"' for column in columns)
+        marks = ", ".join(f":p{i}" for i in range(len(columns)))
+        db.execute(
+            text(f'INSERT INTO "{table}" ({names}) VALUES ({marks})'),
+            [{f"p{i}": value for i, value in enumerate(row)} for row in values],
+        )

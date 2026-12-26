@@ -72,7 +72,15 @@ python scripts/sandbox_copy.py      # first time, and for a fresh copy
 python scripts/cockpit.py --ouvrir  # http://127.0.0.1:8002
 ```
 
-- The copy refuses while the sandbox cockpit runs: stop it first.
+- The copy refuses while the sandbox cockpit runs: stop it first. It names
+  the worlds that hold something prod was never given: it would erase it.
+- « Mettre à jour le monde », in the header of the prod cockpit, replaces the
+  active world in prod by the sandbox's (TICKET-0135). Both cockpits may run,
+  and no new copy is needed after. Create a new world in prod, then copy.
+- Prod is copied before each update, in
+  `~/.world_engine/backups/avant-mise-a-jour/` (the last five). To go back:
+  stop prod, `$env:WORLD_ENGINE_ENV = "prod"`,
+  `python scripts/world_sync_undo.py`.
 - A `WORLD_ENGINE_DATABASE_URL` set anywhere (a `.env` included) makes the
   sandbox refuse to start: the sandbox never points at another file.
 - Prod keeps running on 8000 in its own terminal; the copy only reads it.

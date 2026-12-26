@@ -21246,6 +21246,37 @@ card asks for it); remembering an impossible action on the next days
 carrying the accepted corrections to prod, which can reuse `_followed` and
 the order of `accepted_corrections`.
 
+## TICKET-0135 -- « Mettre à jour le monde » (BRIEF-0135-a, BRIEF-0135-b, BRIEF-0135-c, no schema change)
+
+Nia fills a world by playing it in the sandbox and correcting its days. She
+will not review what goes to prod: one click must do it.
+
+Prod takes the whole world. `update_world` reads the sandbox's file, copies
+prod, then deletes the world's rows and writes the sandbox's in one
+transaction, ids included. The tables are the cascade's, which
+`world_cascade.py` keeps equal to the schema. **INV-76.** Held in
+`.claude/rules/world-sync.md`. Gate: `world_sync.py`. Rejected: replaying the
+accepted corrections in prod one by one, the plan until 2026-12-25 (a fact
+born of a day is absent from prod, a relation has no recorded old value, and
+what fails must be read); replacing the whole file (it erases what the other
+worlds got in prod).
+
+The character she played and his days come too: what he lived is the world's
+history. Rejected: the world's content alone (his traces are in events,
+knowledge and relations).
+
+A digest per world, `world_sync.json`, is written when both sides are equal.
+Prod's world having another one was changed by hand: asked once, never
+merged. The world row's `is_active`, `active_pc_id` and `updated_at` are not
+compared: choosing a world or a character is not a change.
+
+Shared prompts stay each side's own, and a world with its own entity types or
+prompts is refused, like its deletion (TICKET-0096).
+
+Deferred: a world born in the sandbox (reactivation: Nia creates one there
+and wants it in prod); runtime entity types (reactivation: the ticket that
+lets such a world be deleted).
+
 ---
 
 *Co-built with Claude, June 2026.*

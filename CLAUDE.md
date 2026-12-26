@@ -37,7 +37,7 @@ and how to run things. Invariants that hold for one part of the code live in
 - **Creator control is structural.** Nothing mutates world state without
   passing through `proposed_mutation` and explicit creator approval. Dialogue
   is free; its consequences are not. The sandbox alone applies a day's
-  proposals unreviewed (INV-72).
+  proposals unreviewed (INV-72); prod takes its world on one click (INV-76).
 - **Injected context depends on the active role, never the account.** In
   player mode, never expose an NPC's secrets, others' secrets, or anything
   the player character is not meant to know.
@@ -66,7 +66,8 @@ and how to run things. Invariants that hold for one part of the code live in
   and `block-commit-on-main` hooks refuse both). Work on `ticket/NNNN`, open
   a PR, merge only after a green `/verify` AND Nia's live gate.
 - **Danger classes (D1):** destructive_data | migration | permanent deletion
-  -> human gate, no auto-merge (Nia decides). No automated backup exists;
+  -> human gate, no auto-merge (Nia decides). No automated backup exists but
+  the one « Mettre à jour le monde » takes (INV-76);
   `scripts/backup.py` is a manual, deliberate step. db_write alone triggers
   nothing.
 - **Escalate to Nia only on:** (a) an unspecified user-visible behavior
@@ -256,6 +257,7 @@ of them.
 - `character-creation.md` — creation rules, the creation check, drafts.
 - `day-chain.md` — the active player character, the day chain.
 - `desk.md` — the Atelier's desk and its journal.
+- `world-sync.md` — « Mettre à jour le monde », from the sandbox to prod.
 - `schema-migrations.md` — migrations, the boot guard, rollback.
 - `local-models.md` — the local models and their thinking modes.
 - `verify-checks.md` — how a verify check is written.

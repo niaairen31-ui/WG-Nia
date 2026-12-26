@@ -78,7 +78,8 @@ Layout, by canon domain:
                           `set_sorte_status`, `ensure_domain_type`
                           (TICKET-0114, BRIEF-0114-A).
     worlds.py           — `delete_world_cascade` (the sole delete-side
-                          helper, wildcard-allowed in canon_write_policy.txt).
+                          helper, wildcard-allowed in canon_write_policy.txt);
+                          `replace_world` (TICKET-0135, BRIEF-0135-A).
 
 This module re-exports the ENTIRE former public surface of the flat
 `writes.py` — every import site elsewhere in the codebase
@@ -237,7 +238,7 @@ from .relations import (
     write_oriented_relations,
     write_relation,
 )
-from .worlds import WorldDeleteRefused, delete_world_cascade
+from .worlds import WorldDeleteRefused, delete_world_cascade, replace_world
 
 __all__ = [
     "write_relation",
@@ -256,6 +257,7 @@ __all__ = [
     "StateChangeSpec",
     "write_prompt_version",
     "delete_world_cascade",
+    "replace_world",
     "WorldDeleteRefused",
     "KNOWLEDGE_LEVELS",
     "KNOWLEDGE_LEVEL_LADDER",

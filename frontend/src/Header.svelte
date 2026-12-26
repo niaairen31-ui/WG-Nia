@@ -3,6 +3,7 @@
   import { serverState, refreshServerState } from './lib/serverState.svelte.js';
   import { activateWorldCascade } from './creation/tabs.js';
   import { openWorldCreateModal, openWorldDeleteModal } from './creation/worldCrud.svelte.js';
+  import { updateWorld, worldSync } from './creation/worldSync.svelte.js';
   import { navigate } from './lib/router.js';
   import ActivePcSelector from './ActivePcSelector.svelte';
   import DayRunBanner from './DayRunBanner.svelte';
@@ -92,6 +93,10 @@
     <ActivePcSelector />
     <DayRunBanner />
   {/if}
+  {#if environmentState.loaded && !environmentState.sandbox && serverState.worldId}
+    <button class="btn-icon world-sync" disabled={worldSync.busy} onclick={() => updateWorld()}
+      title="Reprendre ce monde du bac à sable, tel que tu l'y as joué">Mettre à jour le monde</button>
+  {/if}
   <button class="btn-icon" onclick={openWorldCreateModal} title="Créer un nouveau monde">+ Monde</button>
   <button class="btn-icon" onclick={openWorldDeleteModal} title="Supprimer le monde sélectionné">🗑 Monde</button>
   <span class="phase-indicator">Phase : <strong>{PHASE_LABELS[worldPhase.current_phase] || '—'}</strong></span>
@@ -139,6 +144,8 @@
     padding: 4px 8px;
     cursor: pointer;
   }
+  .btn-icon.world-sync { border-color: #6ab0ff; white-space: nowrap; font-size: 13px; }
+  @media (max-width: 1800px) { .sub { display: none; } }
   header.sandbox-header { border-bottom: 3px solid #c2410c; }
   .sandbox-badge { background: #c2410c; color: #fff; font-weight: 700; font-size: 11px; border-radius: 4px; padding: 2px 8px; letter-spacing: 0.04em; }
   .local-badge { font-size: 11px; color: #888; border: 1px solid #333; border-radius: 4px; padding: 2px 6px; }

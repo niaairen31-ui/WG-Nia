@@ -51,7 +51,9 @@ CLAUDE.md, TICKET-0071 BRIEF-0071-a); any new hard-delete path must be
 named here, never added silently. The list: `delete_world_cascade`
 (broadest — every row scoped to a world, world row included; it refuses,
 409 at the route, a world holding an `entity_type` or its own
-`prompt_template` — TICKET-0096, BRIEF-0096-B);
+`prompt_template` — TICKET-0096, BRIEF-0096-B; since TICKET-0135,
+BRIEF-0135-A, `replace_world` calls it too, then writes the same world as
+the sandbox holds it, in the same transaction — INV-76);
 `purge_world_link_batches` / `purge_world_npc_batches` (TICKET-0096,
 BRIEF-0096-B — a deleted world's ephemeral staging rows, called only by
 the world delete route, after the cascade);

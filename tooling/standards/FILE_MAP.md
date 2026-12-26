@@ -147,6 +147,7 @@
 - `test_context.py` — Test harness for assemble_npc_context (relation-gated, secret-excluding).
 - `test_ddl_atomicity.py` — Engine-level proof that DDL is transactional on SQLite (BRIEF-0044-f).
 - `test_rollback_quarantine.py` — B1 reader/proof for rollback_quarantine.py (TICKET-0044, BRIEF-0044-e).
+- `world_sync_undo.py` — Put prod back as it was before the last « Mettre à jour le monde » (TICKET-0135).
 
 ## src/world_engine/
 
@@ -294,6 +295,7 @@
 - `traits.py` — Trait registry — code-source-of-truth (A1, TICKET-0045, BRIEF-0045-b).
 - `unbound_facts.py` — Facts nobody is attached to (TICKET-0097, decisions I1 and J1) — the read behind Creation's « Sujets » panel.
 - `world_premise.py` — The world premise -- what every generator is told about the world it writes for, in the regime its usage declares (TICKET-0124, BRIEF-0124-B; decisions A2, B2, C1, D2).
+- `world_sync.py` — What « Mettre à jour le monde » reads and keeps: a world's rows from either file, their digest, the digest prod had when both sides were last equal, and the copy of prod taken before each update (TICKET-0135; INV-76).
 - `zone_rules.py` — Zones and visitable locations (TICKET-0101) — pure reads, no write.
 
 ## src/world_engine/cockpit/
@@ -323,6 +325,7 @@
 - `skill_progress.py` — A roll earns a skill point (TICKET-0106, BRIEF-0106-B, decisions H1, K1, M2, N2, Q1, S1, Y1b).
 - `spatial_doors.py` — Door resolution for the spatial workstream (TICKET-0034, BRIEF-0034-b).
 - `spatial_presence.py` — NPC spatial presence assembler (TICKET-0031, BRIEF-0031-a).
+- `world_sync.py` — « Mettre à jour le monde »: in one click, prod takes a world as the sandbox holds it -- its people, its places, its facts, the character she played and his days (TICKET-0135; INV-76).
 
 ## src/world_engine/cockpit/crud/
 
@@ -385,6 +388,7 @@
 - `room_batch.py` — Room batch generation + commit routes (TICKET-0042).
 - `scene.py` — Scene lifecycle routes: view, enter, join, leave.
 - `spatial.py` — Spatial adjudication routes (TICKET-0030, BRIEF-0030-b; TICKET-0031, BRIEF-0031-b).
+- `world_sync.py` — « Mettre à jour le monde »: the active world, from the sandbox to prod (TICKET-0135; INV-76).
 
 ## src/world_engine/models/
 
@@ -673,6 +677,8 @@
 - `world_extras.py` — G1 check for TICKET-0124 -- a create carries the states, links and germs the creator kept, all in one transaction or none.
 - `world_premise.py` — G1 check for TICKET-0124 -- every generator that writes fiction is told the world it writes for, in its usage's regime, through one placeholder.
 - `world_sheet.py` — G1 check for TICKET-0124 -- a world has a tone and can be edited, and the « Monde » page edits it.
+- `world_sync.py` — G1 check for TICKET-0135 (BRIEF-0135-A, BRIEF-0135-B) -- in one click prod takes a whole world as the sandbox holds it, or nothing changes (INV-76).
+- `world_sync_ui.py` — G1 check for TICKET-0135 (BRIEF-0135-C) -- « Mettre à jour le monde » is one click in prod's header, absent from the sandbox's.
 - `world_tick.py` — Structural gate for the world-tick briefing surface (TICKET-0014, BRIEF-0014-a).
 - `zone_children.py` — G1 check for TICKET-0101 (BRIEF-0101-E) — a zone's children take its neighbours.
 - `zone_graph.py` — G1 check for TICKET-0101 (BRIEF-0101-F) — the Lieux graph's three modes.
