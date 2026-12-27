@@ -13,13 +13,14 @@ from typing import Optional
 from sqlmodel import Session, select
 
 from .desk_kinds import KIND_BY_KEY
+from .desk_questions import MANY_STEPS
 from .models.journal import DeskCard, DeskComment, DeskDecision, DeskOption, DeskProposal
 from .writes.journal import current_generation
 
 STEP_LABELS_FR: dict[str, str] = {
     "sorte": "Correction", "passage": "Passage", "fiche": "Fiche", "facette": "Sorte d'information", "fait": "Fait",
     "recit": "Passage à réécrire", "qui": "Qui ressent", "envers": "Envers", "sentiment": "Sentiment", "force": "Force",
-    "personne": "Personne de la journée",
+    "personne": "Personne de la journée", "moment": "Moment", "lieu": "Lieu", "lieux": "Lieux possibles",
 }
 
 
@@ -54,7 +55,7 @@ def proposal_dict(row: DeskProposal) -> dict:
 
 def _question_dict(jdb: Session, decision: DeskDecision) -> dict:
     options = jdb.exec(select(DeskOption).where(DeskOption.decision_id == decision.id).order_by(DeskOption.rank)).all()
-    return {"id": decision.id, "text": decision.question,
+    return {"id": decision.id, "text": decision.question, "multiple": decision.step in MANY_STEPS,
             "options": [{"id": o.id, "label": o.label} for o in options]}
 
 

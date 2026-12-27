@@ -83,6 +83,36 @@ PASSAGE DU RÉCIT :
 {passage}
 """
 
+DESK_OCCUPATION_SYSTEM_PROMPT = """\
+La créatrice d'un monde de jeu de rôle change l'horaire d'un personnage. Tu \
+écris ce que ce personnage fait d'habitude à ce moment de la journée : une \
+seule phrase courte, au présent, qui commence par un verbe, sans son nom, \
+sans l'heure et sans le lieu.
+
+- Écris seulement ce que le commentaire dit. N'invente rien de plus.
+- Le passage du récit aide à comprendre le commentaire : n'y prends rien \
+d'autre.
+- Si le commentaire dit où est le personnage sans dire ce qu'il y fait, rends \
+un texte vide.
+
+Exemple : « Le soir, Bram garde le portail nord. » donne "Garde le portail".
+
+Réponds UNIQUEMENT avec un objet JSON valide sur une seule ligne :
+{"occupation":"..."}\
+"""
+
+DESK_OCCUPATION_USER_TEMPLATE = """\
+PERSONNAGE : {entity}
+MOMENT : {when}
+HORAIRE ACTUEL :
+{before}
+
+COMMENTAIRE DE LA CRÉATRICE : {comment}
+
+PASSAGE DU RÉCIT :
+{passage}
+"""
+
 DESK_NAME_SYSTEM_PROMPT = """\
 La créatrice d'un monde renomme une fiche. Recopie le NOUVEAU nom, tel \
 qu'écrit dans son commentaire, sans guillemets ni explication.

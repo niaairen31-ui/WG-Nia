@@ -19,6 +19,12 @@ from .desk_kinds import (
 
 NONE_KEY = "aucun"
 YES, NO = "oui", "non"
+# TICKET-0137: the comment does not say it, so she is asked whatever the
+# confidence; and a moment without a fixed place.
+UNSAID, NO_FIXED_PLACE = "non_dit", "libre"
+NO_FIXED_PLACE_FR = "Sans lieu fixe, ou un autre lieu : je choisis dans la liste"
+# The steps she answers by ticking several options.
+MANY_STEPS = ("lieux",)
 MAX_CANDIDATES = 25
 MAX_LABEL_CHARS = 220
 
@@ -34,6 +40,9 @@ ASKED_FR: dict[str, str] = {
     "envers": "Envers qui ?",
     "sentiment": "Quel sentiment ?",
     "force": "Avec quelle force ?",
+    "moment": "À quel moment de la journée ?",
+    "lieu": "Où peut-on trouver cette personne à ce moment-là ?",
+    "lieux": "Dans quels lieux peut-on la trouver à ce moment-là ? Un seul : lieu fixe. Plusieurs : sans lieu fixe.",
 }
 
 
@@ -136,3 +145,21 @@ def relation_question() -> Question:
 def intensity_question() -> Question:
     return Question("Avec quelle force ?",
                     tuple(Option(key, label) for key, (_value, label) in INTENSITY_LABELS_FR.items()))
+
+
+def moment_question() -> Question:
+    return Question("À quel moment de la journée le commentaire place-t-il cette habitude ?", (
+        Option("matin", "Le matin."), Option("apres-midi", "L'après-midi."), Option("soir", "Le soir."),
+        Option("nuit", "La nuit."), Option("journee", "Toute la journée, jour et nuit."),
+        Option(UNSAID, "Le commentaire ne le dit pas.")))
+
+
+def place_question(named: Iterable[Candidate]) -> Coded:
+    """Over the places the comment names only: a place it does not name is
+    hers to say, never the model's."""
+    made = coded("l", "Où cette personne se trouve-t-elle à ce moment-là, d'après le commentaire ?",
+                 list(named)[: MAX_CANDIDATES - 1], "Le commentaire ne le dit pas.")
+    options = made.question.options[:-1] + (
+        Option(NO_FIXED_PLACE, "Sans lieu fixe : une tournée, ou plusieurs de ces lieux."),
+        Option(UNSAID, "Le commentaire ne le dit pas."))
+    return Coded(Question(made.question.instructions, options), made.values)

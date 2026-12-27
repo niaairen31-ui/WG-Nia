@@ -2,6 +2,7 @@
   /* TICKET-0133 (C1, O1): one comment of the creator, what the agent read
      in it, the question it asks on a doubt, and its proposals under it. A
      request outside the closed list leaves one discreet line. */
+  import DeskMany from './DeskMany.svelte';
   import DeskProposal from './DeskProposal.svelte';
   import { acceptAll, answerQuestion, deskState, retryComment } from './desk.svelte.js';
 
@@ -21,7 +22,8 @@
     <p class="desk-wait">L'agent réfléchit…</p>
   {:else if comment.question && editable}
     <div class="desk-question">
-      <p>J'hésite : {comment.question.text}</p>
+      <p>{comment.question.text}</p>
+      {#if comment.question.multiple}<DeskMany {comment} />{:else}
       <div class="desk-options">
         {#each allOptions ? comment.question.options : comment.question.options.slice(0, SHOWN) as option (option.id)}
           <button class="btn-ghost" disabled={deskState.busy} onclick={() => answerQuestion(comment.id, option.id)}>{option.label}</button>
@@ -30,6 +32,7 @@
           <button class="btn-ghost" onclick={() => (allOptions = true)}>Voir les autres choix</button>
         {/if}
       </div>
+      {/if}
     </div>
   {:else if comment.status === 'failed'}
     <p class="desk-error">

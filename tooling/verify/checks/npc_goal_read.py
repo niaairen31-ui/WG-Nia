@@ -94,6 +94,8 @@ ALLOWED_MODULES = {
     # TICKET-0137. A check fixture, not a reader: it closes a seeded goal
     # (observation_runner.py's precedent, by name).
     "tooling/verify/checks/day_habits.py",
+    # TICKET-0137. Same: it counts the occupations the desk opened.
+    "tooling/verify/checks/desk_apply.py",
 }
 
 FAILURES: list[str] = []

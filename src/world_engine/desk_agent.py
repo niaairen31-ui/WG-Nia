@@ -11,6 +11,7 @@ the kept ones instead of asking them twice. The chain:
              is proposed blocked, for « Rejouer », and a card asks the rule
           -> passage: the commented passage, or which one
           -> fait_*: fiche, then fait (and facette when there is none to pick)
+          -> horaire: fiche, moment, lieu (and lieux, ticked by the creator)
           -> renommer: fiche
           -> relation: qui, envers, sentiment, force
           -> personnage_creer: personne, when the day has unnamed people
@@ -31,14 +32,16 @@ from typing import Callable, Optional
 from sqlmodel import Session, select
 
 from . import desk_questions as dq
+from . import desk_schedule as ds
 from . import desk_writer, prompt_load
 from .decision_client import Question, decide
 from .desk_day import DeskDay, entity_candidates, facet_candidates, fact_candidates, germ_place
 from .desk_kinds import CONFIDENCE_FLOOR, INTENSITY_LABELS_FR, KIND_BY_KEY, OUT_OF_LIST, OUT_OF_LIST_LABEL
 from .facets import FACETS
 from .models import Entity, Fact
-from .models.journal import DeskComment, DeskDecision, DeskProposal
+from .models.journal import DeskComment, DeskDecision, DeskOption, DeskProposal
 from .prose_render import fact_text
+from .schedule_text import slots_text, when_fr
 from .writes import journal as _journal
 
 DECISION_USAGE = "desk_decision"
@@ -49,6 +52,8 @@ NO_FACT = "Aucun fait de « {name} » ne correspond : il n'y a rien à retirer."
 NO_PERSON = "Je ne sais pas de quelle personne de la journée tu parles."
 NO_STEP = "Cette journée n'a pas d'étape à bloquer. Commente le passage qui raconte l'action, ou repars de la déclaration."
 ALREADY_BLOCKED = "Cette action est déjà bloquée dans la journée. Pour changer le texte, demande de réécrire le passage."
+NO_PLACE = "Ce monde n'a encore aucun lieu où placer quelqu'un."
+SAME_SCHEDULE = "L'horaire de « {name} » dit déjà cela."
 NAME_TAKEN = "Une fiche active s'appelle déjà « {name} »."
 
 DraftCharacter = Callable[[str], dict]
@@ -84,19 +89,22 @@ class _Run:
     # --- one step -------------------------------------------------------------
 
     def step(self, name: str, question: Question, values: Optional[dict[str, dq.Candidate]] = None,
-             *, ask: bool = True) -> _Picked:
-        """The step's answer: kept, decided by the model, or asked."""
+             *, ask: bool = True, offer: Optional[list[_Picked]] = None) -> _Picked:
+        """The step's answer: kept, decided by the model, or asked. The model
+        answering `UNSAID` is asked too; `offer` is what she is shown then,
+        in place of the model's own options."""
         row = self.kept.get(name)
         if row is not None:
             if row.key is None:
                 raise _Asked()
             picked = _Picked(row.key, row.value or row.key, row.label or "")
         else:
-            picked = self._decide(name, question, values or {}, ask)
+            picked = self._decide(name, question, values or {}, ask, offer)
         self.understood[name] = picked.label
         return picked
 
-    def _decide(self, name: str, question: Question, values: dict[str, dq.Candidate], ask: bool) -> _Picked:
+    def _decide(self, name: str, question: Question, values: dict[str, dq.Candidate], ask: bool,
+                offer: Optional[list[_Picked]]) -> _Picked:
         state = dq.state(self.comment.body, self.passage, day=self.narrative, understood=self.understood)
         got = decide(question, state, model=self.spec.model, system_prompt=self.spec.system_prompt,
                      user_template=self.spec.user_template)
@@ -111,7 +119,7 @@ class _Run:
             kind = KIND_BY_KEY.get(key)
             return _Picked(key, key, kind.label if kind is not None else described[key])
 
-        asked = ask and got.confidence < CONFIDENCE_FLOOR
+        asked = ask and (got.confidence < CONFIDENCE_FLOOR or got.choice == dq.UNSAID)
         choice = picked(got.choice)
         row = _journal.write_decision(
             self.jdb, comment_id=self.comment.id, step=name, question=dq.ASKED_FR.get(name, question.instructions),
@@ -119,10 +127,27 @@ class _Run:
             label=None if asked else choice.label, confidence=got.confidence,
             decided_by=None if asked else "modele", model=self.spec.model)
         if asked:
-            _journal.write_options(self.jdb, row, [(p.key, p.value, p.label) for p in map(picked, got.ranked)])
+            shown = offer if offer is not None else [picked(k) for k in got.ranked if k != dq.UNSAID]
+            _journal.write_options(self.jdb, row, [(p.key, p.value, p.label) for p in shown])
             raise _Asked()
         self.kept[name] = row
         return choice
+
+    def put(self, name: str, offer: list[_Picked]) -> None:
+        """A step no model may answer: it is hers, and the run stops."""
+        row = _journal.write_decision(self.jdb, comment_id=self.comment.id, step=name, question=dq.ASKED_FR[name],
+                                      key=None, value=None, label=None, confidence=None, decided_by=None, model=None)
+        _journal.write_options(self.jdb, row, [(p.key, p.value, p.label) for p in offer])
+        raise _Asked()
+
+    def ticked(self, name: str) -> list[str]:
+        """The values she ticked for a step of `MANY_STEPS`, once answered."""
+        row = self.kept[name]
+        if row.key is None:
+            raise _Asked()
+        self.understood[name] = row.label or ""
+        return list(self.jdb.exec(select(DeskOption.value).where(
+            DeskOption.decision_id == row.id, DeskOption.chosen == True).order_by(DeskOption.rank)).all())  # noqa: E712
 
     def entity(self, name: str, *, types: Optional[tuple[str, ...]] = None, exclude: tuple[str, ...] = (),
                asking: Optional[str] = None, world: bool = False) -> _Picked:
@@ -268,6 +293,49 @@ class _Run:
                      before_text=before, after_text=after)
         return f"{before} s'appelle {after}"
 
+    def schedule(self) -> str:
+        """A1 (TICKET-0137): the moment, the place or places, the occupation."""
+        npc_id = self.entity("fiche", types=("character",), exclude=ds.player_ids(self.db, self.day.world_id),
+                             asking="De quel personnage change-t-on l'horaire ?").value
+        phases = ds.phases_of(self.step("moment", dq.moment_question()).key)
+        place_ids = self._places()
+        name, before = self.name_of(npc_id), slots_text(self.db, npc_id, phases)
+        occupation = desk_writer.write_occupation(
+            self.db, self.day.world_id, entity=name, when=when_fr(phases), before=before, comment=self.comment.body,
+            passage=self.passage or self.narrative)
+        after = ds.proposed_text(self.db, npc_id, phases, place_ids, occupation)
+        if after == before:
+            raise DeskStop(SAME_SCHEDULE.format(name=name))
+        self.propose("horaire", f"{name} — Horaire, {when_fr(phases)}",
+                     {"entity_id": npc_id, "phases": list(phases), "location_ids": place_ids, "occupation": occupation},
+                     before_text=before, after_text=after)
+        return f"Horaire de {name}. {after}"
+
+    def _places(self) -> list[str]:
+        """B2: a place the comment names, else hers to say -- one place, or
+        several when the person has no fixed place then."""
+        places = ds.world_places(self.db, self.day.world_id)
+        if not places:
+            raise DeskStop(NO_PLACE)
+        named = ds.named_places(self.db, self.day, places, self.comment.body)
+        likely = [_Picked(f"l{n}", c.value, c.label) for n, c in enumerate(
+            ds.likely_places(self.db, self.day, places, self.comment.body, self.passage), start=1)]
+        free = _Picked(dq.NO_FIXED_PLACE, dq.NO_FIXED_PLACE, dq.NO_FIXED_PLACE_FR)
+        offer = [*likely[:2], free, *likely[2:]]  # the page shows three, then all
+        if not named and "lieu" not in self.kept:
+            self.put("lieu", offer)
+        coded = dq.place_question(named or places[:1])  # only read when `lieu` is not kept
+        picked = self.step("lieu", coded.question, coded.values, offer=offer)
+        if picked.key != dq.NO_FIXED_PLACE:
+            return [picked.value]
+        if self.kept["lieu"].decided_by == "modele" and len(named) > 1:
+            return [c.value for c in named]
+        if "lieux" not in self.kept:
+            first = {p.value for p in likely}
+            self.put("lieux", likely + [_Picked(f"m{n}", c.value, c.label) for n, c in enumerate(places, start=1)
+                                        if c.value not in first])
+        return self.ticked("lieux")
+
     def relation(self) -> str:
         who = self.entity("qui", types=FEELING_TYPES, asking="Qui ressent quelque chose ?").value
         toward = self.entity("envers", types=FEELING_TYPES, exclude=(who,), asking="Envers qui ?").value
@@ -321,7 +389,7 @@ class _Run:
             return
         correction = {
             "fait_modifier": self.fact_change, "fait_ajouter": self.fact_add, "fait_retirer": self.fact_remove,
-            "renommer": self.rename, "relation": self.relation, "personnage_creer": self.character_new,
+            "horaire": self.schedule, "renommer": self.rename, "relation": self.relation, "personnage_creer": self.character_new,
             "personnage_rattacher": self.character_attach, "action_impossible": self.impossible,
         }[kind]()
         if not correction or self.comment.passage_number is None:

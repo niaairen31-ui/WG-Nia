@@ -23,8 +23,11 @@ DJ8 -- (TICKET-0134) j1 to j2. A j1 file, with a comment, its proposal and an
    accepted card, is refused by `ensure_journal` with the script's name and
    gains no table; `migrate` keeps every row, keeps the old file as
    `journal.j1.db`, and leaves the very tables, columns, CHECKs and indexes a
-   new journal has; the new kind is then accepted; a second run does
-   nothing; a run that fails leaves j1 whole.
+   new journal has once DJ10 has run; the new kind is then accepted; a
+   second run does nothing; a run that fails leaves j1 whole.
+DJ10 -- (TICKET-0137) j2 to j3, run on the file DJ8 brings to j2: a run that
+   fails leaves j2 whole, the old file is kept as `journal.j2.db`, a second
+   run does nothing, and DJ8's comparison with a new journal then holds.
 DJ9 -- (TICKET-0134) versions. `write_run` numbers from the first replay,
    closes the replaced narrative, and refuses an unknown mode; comments,
    proposals and removals written after it carry the new number, and
@@ -242,7 +245,7 @@ def _j1_file(path: pathlib.Path) -> None:
     for name in ("journal_meta", "desk_comment", "desk_decision", "desk_option", "desk_card"):
         table = JOURNAL_METADATA.tables[name]
         ddl = str(CreateTable(table).compile(dialect=sqlite.dialect()))
-        con.execute("\n".join(ln for ln in ddl.splitlines() if not ln.strip().startswith("generation ")))
+        con.execute("\n".join(ln for ln in ddl.splitlines() if not ln.strip().startswith(("generation ", "chosen "))))
         for index in table.indexes:
             con.execute(str(CreateIndex(index).compile(dialect=sqlite.dialect())))
     con.execute(J1_PROPOSAL)
@@ -303,6 +306,7 @@ def rule_dj8() -> None:
             fail("DJ8: a failed migration left the file changed")
         if script.migrate(path) != "j1" or script.migrate(path) != "j2":
             fail("DJ8: migrate does not say what it found")
+        _rule_dj10(path, fresh)
         if _shape(path) != fresh:
             got = _shape(path)
             fail(f"DJ8: migrated and new differ on {[t for t in fresh if fresh[t] != got.get(t)] or sorted(got)}")
@@ -315,10 +319,40 @@ def rule_dj8() -> None:
             row = jdb.get(DeskProposal, "p")
             if row is None or (row.generation, row.payload, row.comment_id) != (1, {"name": "é"}, "c"):
                 fail("DJ8: the proposal did not survive")
-            row.kind = "action_impossible"
+            row.kind = "horaire"
             jdb.commit()
     finally:
         db.DATABASE_URL = saved
+
+
+def _rule_dj10(path: pathlib.Path, fresh: dict) -> None:
+    """`path` is at j2, as `migrate_journal_j2.py` leaves it, but for the kinds
+    its CHECK named then."""
+    import migrate_journal_j3 as script
+
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA writable_schema=ON")
+    con.execute("UPDATE sqlite_master SET sql = replace(sql, ?, '') WHERE name = 'desk_proposal'", ("'horaire',",))
+    con.commit()
+    con.close()
+    before = _shape(path)
+    if before == fresh or "horaire" in str(before):
+        fail("DJ10: the j2 file is already at j3")
+    create = script._create
+    script._create = lambda con, name: (_ for _ in ()).throw(RuntimeError("panne"))
+    try:
+        script.migrate(path)
+        fail("DJ10: a failed migration went through")
+    except RuntimeError:
+        pass
+    finally:
+        script._create = create
+    if _shape(path) != before:
+        fail("DJ10: a failed migration left the file changed")
+    if script.migrate(path) != "j2" or script.migrate(path) != "j3":
+        fail("DJ10: migrate does not say what it found")
+    if not (path.parent / "journal.j2.db").is_file():
+        fail("DJ10: the old journal is not kept")
 
 
 def rule_dj9() -> None:
@@ -379,7 +413,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_journal -- DJ1-DJ9: the journal's own file, metadata, version, migration, writers and day versions; it survives a copy")
+    print("PASS: desk_journal -- DJ1-DJ10: the journal's own file, metadata, version, migration, writers and day versions; it survives a copy")
 
 
 if __name__ == "__main__":

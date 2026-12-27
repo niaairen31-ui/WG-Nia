@@ -67,7 +67,8 @@ def rule_dd2() -> None:
         fail("DD2: a repeated value is offered twice")
     for name, question in (("kind", dq.kind_question(True)), ("narrative", dq.narrative_question()),
                            ("relation", dq.relation_question()), ("intensity", dq.intensity_question()),
-                           ("passage", dq.passage_question(["x"]).question)):
+                           ("passage", dq.passage_question(["x"]).question), ("moment", dq.moment_question()),
+                           ("place", dq.place_question(people).question)):
         if not 2 <= len(question.options) <= 26 or any(not o.description.strip() for o in question.options):
             fail(f"DD2: the {name} question has {len(question.options)} options")
 
