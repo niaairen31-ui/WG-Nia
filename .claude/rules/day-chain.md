@@ -44,3 +44,9 @@ sandbox, a resolved day's proposals apply themselves.
   (`day_runner.no_day_running`), refuses when another day or the schema
   moved since, and never touches the desk journal's file.
   -- enforced by `day_snapshot.py`, `desk_replay.py`
+- **INV-77** The day's narrator hears of an NPC's life only through his
+  schedule: `day_habits.with_habits` names the public, living NPCs usually
+  where the day happens, with their `standing` occupation, never a
+  volition; `schedule_text.py` alone turns that goal into words. In a day
+  the schedule comes before the place an NPC was last seen at.
+  -- enforced by `day_habits.py`

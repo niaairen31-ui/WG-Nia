@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 from sqlmodel import Session, select
 
-from .models import Character, Entity, Gathering, GatheringMember, NpcSchedule, World
+from .models import SCHEDULE_PHASES, Character, Entity, Gathering, GatheringMember, NpcSchedule, World
 
 # C1 -- time-relative precedence. TWO branches, ONE accessor. The present
 # is a set of FACTS (a roster, a stored location); a future phase is a set
@@ -80,6 +80,23 @@ def schedule_rows(db: Session, npc_id: str, phase: str) -> list[NpcSchedule]:
         select(NpcSchedule).where(NpcSchedule.npc_id == npc_id, NpcSchedule.phase == phase)
         .order_by(NpcSchedule.location_id)
     ).all())
+
+
+def schedules_at(db: Session, world_id: str, location_id: str) -> list[NpcSchedule]:
+    """Every schedule row naming this place, of the world's alive, active and
+    public NPCs, by name then moment of the day."""
+    rows = db.exec(
+        select(NpcSchedule, Entity.name)
+        .join(Entity, Entity.id == NpcSchedule.npc_id)
+        .join(Character, Character.id == NpcSchedule.npc_id)
+        .where(
+            NpcSchedule.world_id == world_id, NpcSchedule.location_id == location_id,
+            Entity.status == "active", Entity.is_public == True,  # noqa: E712
+            Character.character_type == "npc", Character.vital_status == "alive",
+        )
+    ).all()
+    ordered = sorted(rows, key=lambda r: (r[1].casefold(), r[0].npc_id, SCHEDULE_PHASES.index(r[0].phase)))
+    return [row for row, _name in ordered]
 
 
 def _lookup_gathering(npc_id: str, phase: str, db: Session) -> _LookupResult:

@@ -30,7 +30,9 @@ one-tuple/one-dict idiom as `schedule_reads.PRESENT_PRECEDENCE`/
    NPCs reachable from the character's current location (E2c — a `WHERE`
    clause, never an instruction).
 5. `presence` — persons only, inferred only: `who_is_at` on a place mention
-   already matched within the same call, swept across all four phases.
+   already matched within the same call, swept across all four phases. The
+   day's moments are read as still to come (`is_present=False`): an NPC's
+   schedule wins over the place he was last seen at (TICKET-0137, C1).
 
 C2-partition (`Mention.kind` is already disjoint on this): two or more
 equally good candidates on a NAMED mention is `ambiguous`, never resolved by
@@ -249,7 +251,7 @@ def _rung_presence(mention: Mention, ctx: _ConcordContext, db: Session) -> Optio
     found: set[str] = set()
     for location_id in ctx.place_candidate_ids:
         for phase in SCHEDULE_PHASES:
-            found.update(who_is_at(location_id, phase, db, is_present=True, world_id=ctx.world_id))
+            found.update(who_is_at(location_id, phase, db, is_present=False, world_id=ctx.world_id))
     return list(found) or None
 
 
@@ -288,7 +290,7 @@ def _cast_presence(candidates: list[str], ctx: _ConcordContext, character: Chara
     present: set[str] = set()
     for location_id in ctx.place_candidate_ids:
         for phase in SCHEDULE_PHASES:
-            present.update(who_is_at(location_id, phase, db, is_present=True, world_id=ctx.world_id))
+            present.update(who_is_at(location_id, phase, db, is_present=False, world_id=ctx.world_id))
     return [cid for cid in candidates if cid in present]
 
 

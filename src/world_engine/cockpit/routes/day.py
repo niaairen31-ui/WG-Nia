@@ -34,6 +34,7 @@ from sqlmodel import Session, select
 
 from ... import day_plan_select, day_plans, day_rewrite, quest_reads
 from ...day_appearance import with_appearances
+from ...day_habits import with_habits
 from ...day_choice import choose
 from ...day_concordance import AmbiguousMention, ConcordanceResult, concord, emit_germs
 from ...day_directives import DayDirectives
@@ -856,7 +857,8 @@ def resolve_day(batch_id: str, db: Session, directives: Optional[DayDirectives] 
     outcomes = resolve_steps(agenda, character, db, veto_retained=veto_retained, directives=directives)
 
     concordance_result = _read_day_rewrite_concordance(pass_play, world_id, db)
-    fact_sheet = with_appearances(db, freeze_facts(outcomes, concordance_result, batch, character, db), character.id)
+    fact_sheet = with_appearances(
+        db, with_habits(db, freeze_facts(outcomes, concordance_result, batch, character, db), character), character.id)
 
     if not outcomes:
         # BRIEF-0078-b: a step whose own requirements are unmet no longer

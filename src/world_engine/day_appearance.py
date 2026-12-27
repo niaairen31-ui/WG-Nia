@@ -16,7 +16,8 @@ MAX_APPEARANCE_CHARS = 400
 
 def with_appearances(db: Session, fact_sheet: FactSheet, character_id: str) -> FactSheet:
     people = [(character_id, fact_sheet.character_name)]
-    people += [(ref.entity_id, ref.name) for ref in fact_sheet.npcs if ref.entity_id != character_id]
+    named = dict.fromkeys([*fact_sheet.npcs, *(ref for ref, _text in fact_sheet.habits)])
+    people += [(ref.entity_id, ref.name) for ref in named if ref.entity_id != character_id]
     seen: list[tuple[str, str]] = []
     names: set[str] = set()
     for entity_id, name in people:

@@ -27,6 +27,8 @@ not here.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from sqlmodel import Session, select
 
 from .models import (
@@ -52,7 +54,7 @@ from .facet_reads import facts_of, joined, known_fact_texts, known_facts_of
 from .facets import FACETS
 from .knowledge_resolve import resolve_default_rows
 from .prose_render import knowledge_texts
-from .schedule_reads import where_is
+from .schedule_reads import schedule_rows, where_is
 from .context_describe import (
     _mj_context_co_presents,
     _npc_context_company,
@@ -307,9 +309,24 @@ def _standing_is_concordant(npc_id: str, location_id: str, session: Session) -> 
     return location_id in resolution.places
 
 
+def _standing_goal(npc_id: str, session: Session) -> Optional[NpcGoal]:
+    """The occupation his schedule names for the current phase, else the most
+    recent active one: with one occupation per moment of the day (TICKET-0137),
+    the most recent may belong to another moment."""
+    goals = session.exec(
+        select(NpcGoal)
+        .where(NpcGoal.npc_id == npc_id, NpcGoal.status == "active", NpcGoal.kind == "standing")
+        .order_by(NpcGoal.created_at.desc())
+    ).all()
+    world = session.exec(select(World).where(World.is_active == True)).first()  # noqa: E712
+    rows = schedule_rows(session, npc_id, world.current_phase) if world is not None else []
+    named = rows[0].standing_goal_id if rows else None
+    return next((g for g in goals if g.id == named), goals[0] if goals else None)
+
+
 def _npc_context_standing(npc_id: str, location_id: str, session: Session) -> str:
-    """----- 1c. Standing occupation (TICKET-0073, G2/M1) — the single most
-    recent active standing goal, rendered as a REASON FOR PRESENCE rather
+    """----- 1c. Standing occupation (TICKET-0073, G2/M1) — the active standing
+    goal of the moment (`_standing_goal`), rendered as a REASON FOR PRESENCE rather
     than a current action, but only when `_standing_is_concordant` (L1,
     TICKET-0074) holds: the schedule's answer for the current phase must
     agree with where the scene actually is. An NPC with a standing goal and
@@ -320,12 +337,7 @@ def _npc_context_standing(npc_id: str, location_id: str, session: Session) -> st
     "what you are doing right now" framing would be re-asserted verbatim at
     turn 14 and loop against the conversation the model already has. The
     scene owns the gesture; this owns the reason."""
-    standing_goal = session.exec(
-        select(NpcGoal)
-        .where(NpcGoal.npc_id == npc_id, NpcGoal.status == "active", NpcGoal.kind == "standing")
-        .order_by(NpcGoal.created_at.desc())
-        .limit(1)
-    ).first()
+    standing_goal = _standing_goal(npc_id, session)
     if standing_goal is None:
         return ""
     if not _standing_is_concordant(npc_id, location_id, session):

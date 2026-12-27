@@ -162,6 +162,9 @@ class FactSheet:
     # TICKET-0133 (I1): what the day's character sees of himself and of each
     # named person -- (name, text) -- added by `day_appearance`.
     appearances: tuple[tuple[str, str], ...] = ()
+    # TICKET-0137 (C1): who is usually where the day happens -- (person,
+    # when, where and doing what) -- added by `day_habits`.
+    habits: tuple[tuple[NamedRef, str], ...] = ()
 
 
 @dataclass
@@ -587,4 +590,5 @@ def fact_sheet_dict(fact_sheet: FactSheet) -> dict:
         "role_hints": list(fact_sheet.role_hints),
         "authorised_names": sorted(fact_sheet.authorised_names),
         "appearances": [{"name": name, "text": text} for name, text in fact_sheet.appearances],
+        "habits": [{"id": ref.entity_id, "name": ref.name, "text": text} for ref, text in fact_sheet.habits],
     }

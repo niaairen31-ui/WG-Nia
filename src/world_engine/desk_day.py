@@ -85,7 +85,7 @@ def desk_day(db: Session, jdb: Session, pass_play: PassPlay) -> DeskDay:
     batch = db.get(Batch, pass_play.batch_id)
     character = db.get(Character, pass_play.character_id)
     sheet = (read_latest_resolution(pass_play) or {}).get("fact_sheet") or {}
-    refs = [r["id"] for key in ("npcs", "locations") for r in sheet.get(key, [])]
+    refs = [r["id"] for key in ("npcs", "habits", "locations") for r in sheet.get(key, [])]
     current = corrected_passages(jdb, batch.id, passages(batch.final_result))
     return DeskDay(
         world_id=character.world_id, world_name=db.get(World, character.world_id).name,

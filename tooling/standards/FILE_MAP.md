@@ -180,6 +180,7 @@
 - `day_events.py` — Journée proposes the event a completed step's objective names (TICKET-0119, BRIEF-0119-F; decisions Bt1, M-c and V1 of the conditions series).
 - `day_extract.py` — Day-declaration extraction passes (TICKET-0075, BRIEF-0075-c — the extraction-and-concordance step; decision C1: the resolver never authors).
 - `day_feasibility.py` — The feasibility veto (TICKET-0075, BRIEF-0075-g — decision Y1).
+- `day_habits.py` — Who is usually found where the day happens, when, and doing what: the narrator may then bring them in (TICKET-0137, C1).
 - `day_mutations.py` — Mutation emission for the resolved day chain (TICKET-0075, BRIEF-0075-e, as corrected by BRIEF-0075-e-amendment-1 and BRIEF-0075-d-amendment-1 / V1).
 - `day_narration.py` — Narration and the conditional rewrite (TICKET-0075, BRIEF-0075-d, Scope IN items 3-4).
 - `day_narration_guard.py` — The T1 judge for day narration (TICKET-0075, BRIEF-0075-d, Scope IN item 4).
@@ -283,6 +284,7 @@
 - `sandbox.py` — The sandbox environment: its ports, its marker, its refusal, and the copy of prod into it (TICKET-0132, E1, K1).
 - `scene_format.py` — Player-facing scene and inventory formatters (TICKET-0073, BRIEF-0073-a).
 - `schedule_reads.py` — Read helpers for `npc_schedule` and the C1 time-relative position resolution (TICKET-0074, BRIEF-0074-a).
+- `schedule_text.py` — What an NPC's schedule says in words: a moment of the day, where he is then, and what he usually does there (TICKET-0137).
 - `schema_reconcile.py` — Physical-table reconciliation — C2 plane 2 (TICKET-0044, BRIEF-0044-d).
 - `schema_version.py` — Code-side expected static schema version (C2 two-plane governance, plane 1 — TICKET-0044, BRIEF-0044-a).
 - `skill_access.py` — Which skill row a roll reads, for the player and for the NPC opposing him (TICKET-0107, BRIEF-0107-A, decision D1).
@@ -501,6 +503,7 @@
 - `day_directives.py` — G1 check for TICKET-0134 (BRIEF-0134-C) -- a replayed day keeps its dice, blocks the step the creator declared impossible, and rejects the effects she withdrew; any other day is untouched.
 - `day_fact_sheet_refs.py` — G1 check for TICKET-0093 (BRIEF-0093-A) — cast NPCs are named on the fact sheet (J3a).
 - `day_feasibility.py` — Structural gate for the feasibility veto (TICKET-0075, BRIEF-0075-g, decision Y1).
+- `day_habits.py` — G1 check for TICKET-0137 (BRIEF-0137-B) -- a day reads the schedules: the narrator is told who is usually where it happens, and an NPC is looked for where his schedule puts him (C1).
 - `day_mention_choice_store.py` — G1 check for TICKET-0094 (BRIEF-0094-A) — the H2 choice record (C-01, C-02): `write_day_mention_choices` validates every record before it builds one row, and the database agrees with the writer.
 - `day_mention_review_store.py` — G1 check for TICKET-0095 (BRIEF-0095-A) — the K1 review record (C-01, C-02, C-03): a choice's candidates and evidence become rows, and every review is kept.
 - `day_mutations.py` — Structural gate for mutation emission and the day account (TICKET-0075, BRIEF-0075-e, as corrected by BRIEF-0075-e-amendment-1).

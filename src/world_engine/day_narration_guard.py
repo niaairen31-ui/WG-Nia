@@ -96,8 +96,18 @@ _FUNCTION_WORD_STOPWORDS = frozenset({
     "mal", "vite", "lentement", "doucement", "voici", "voilà",
     "quoi", "que", "qui", "dont", "où", "comment", "pourquoi", "combien",
     "certes", "d'abord", "d'ailleurs", "lors", "cela", "ceci", "celui",
-    "celle", "ceux", "celles",
+    "celle", "ceux", "celles", "lui", "eux", "chacun", "chacune", "certains", "certaines",
 })
+_DEICTIC_SUFFIXES = ("-ci", "-là")
+
+
+def _is_function_word(word: str) -> bool:
+    """A known function word, « Celle-ci » and « Ceux-là » included
+    (TICKET-0137: a demonstrative was reported as an invented name)."""
+    folded = word.casefold()
+    for suffix in _DEICTIC_SUFFIXES:
+        folded = folded.removesuffix(suffix)
+    return folded in _FUNCTION_WORD_STOPWORDS
 
 
 @dataclass(frozen=True)
@@ -137,9 +147,9 @@ def _strip_stopword_edges(run: list[str]) -> list[str]:
     interior words are never touched. May return an empty list."""
     start = 0
     end = len(run)
-    while start < end and run[start].casefold() in _FUNCTION_WORD_STOPWORDS:
+    while start < end and _is_function_word(run[start]):
         start += 1
-    while end > start and run[end - 1].casefold() in _FUNCTION_WORD_STOPWORDS:
+    while end > start and _is_function_word(run[end - 1]):
         end -= 1
     return run[start:end]
 
