@@ -17,7 +17,7 @@ R4 (unknown terminal, T-D2): both precedence tuples end with `"unknown"`;
 the `"unknown"` lookup's body is a bare `return None`; `where_is` contains
 no `raise` anywhere in its body.
 R5 (table shape, S-I1): `NpcSchedule` declares
-`idx_npc_schedule_npc_phase` (unique) and `idx_npc_schedule_location_phase`,
+`idx_npc_schedule_npc_phase_place` (unique) and `idx_npc_schedule_location_phase`,
 and declares no `change_history` field.
 R6 (write-site registration, single-write-site): `npc_schedule` is in
 `[CANON_TABLES]`, exactly ONE `[ALLOWED_SITES]` line maps to it, and
@@ -310,10 +310,10 @@ def check_table_shape() -> None:
         fail(f"{_rel(SCHEDULE_FILE)}: NpcSchedule declares zero Index() entries")
         return
 
-    if "idx_npc_schedule_npc_phase" not in index_names:
-        fail(f"{_rel(SCHEDULE_FILE)}: NpcSchedule missing idx_npc_schedule_npc_phase")
-    elif not unique_flags.get("idx_npc_schedule_npc_phase"):
-        fail(f"{_rel(SCHEDULE_FILE)}: idx_npc_schedule_npc_phase is not unique")
+    if "idx_npc_schedule_npc_phase_place" not in index_names:
+        fail(f"{_rel(SCHEDULE_FILE)}: NpcSchedule missing idx_npc_schedule_npc_phase_place")
+    elif not unique_flags.get("idx_npc_schedule_npc_phase_place"):
+        fail(f"{_rel(SCHEDULE_FILE)}: idx_npc_schedule_npc_phase_place is not unique")
     if "idx_npc_schedule_location_phase" not in index_names:
         fail(f"{_rel(SCHEDULE_FILE)}: NpcSchedule missing idx_npc_schedule_location_phase")
 

@@ -304,7 +304,7 @@ def _standing_is_concordant(npc_id: str, location_id: str, session: Session) -> 
     if world is None:
         return False
     resolution = where_is(npc_id, world.current_phase, session, is_present=True)
-    return resolution.location_id == location_id
+    return location_id in resolution.places
 
 
 def _npc_context_standing(npc_id: str, location_id: str, session: Session) -> str:

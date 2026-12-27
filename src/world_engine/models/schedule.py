@@ -32,7 +32,10 @@ SCHEDULE_PHASES: tuple[str, ...] = ("matin", "apres-midi", "soir", "nuit")
 # npc_schedule  (standing per-phase location default, schema v1.92,
 # TICKET-0074, BRIEF-0074-a)
 #
-# One row per NPC per phase. Curated config (location_type_catalog family):
+# One row per NPC, phase and place. One row for a phase: the NPC has a fixed
+# place then. Several: no fixed place, he may be found at any of them (schema
+# v2.35, TICKET-0137, B2); the writer keeps one `standing_goal_id` for them
+# all. Curated config (location_type_catalog family):
 # no `change_history`, written ONLY via `writes.write_npc_schedule`
 # (full-replace per NPC). Sparse by decision (B1) -- absence of a row is
 # legal and handled by the `schedule_reads.py` accessor's fallback.
@@ -41,15 +44,15 @@ class NpcSchedule(SQLModel, table=True):
     __tablename__ = "npc_schedule"
     __table_args__ = (
         CheckConstraint("phase IN ('matin','apres-midi','soir','nuit')", name="ck_npc_schedule_phase"),
-        # One row per NPC per phase. When a calendar lands (A2's reactivation),
-        # this does NOT widen to (npc_id, phase, day_kind): SQLite treats NULLs as
+        # A place once per NPC and phase. When a calendar lands (A2's reactivation),
+        # this does NOT widen with `day_kind`: SQLite treats NULLs as
         # DISTINCT inside a UNIQUE index, so the widened index would silently stop
         # guaranteeing uniqueness for every default row. The correct path is the
         # `faction_membership` partial-unique idiom (models/canon_faction.py):
         # one partial UNIQUE `WHERE day_kind IS NULL`, one `WHERE day_kind IS NOT
         # NULL`. Recorded now so the migration that adds the calendar does not
         # have to rediscover it.
-        Index("idx_npc_schedule_npc_phase", "npc_id", "phase", unique=True),
+        Index("idx_npc_schedule_npc_phase_place", "npc_id", "phase", "location_id", unique=True),
         # Drives who_is_at -- the inverse read the resolution chain uses most.
         Index("idx_npc_schedule_location_phase", "location_id", "phase"),
     )

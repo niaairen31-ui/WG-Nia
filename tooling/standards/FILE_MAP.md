@@ -134,6 +134,7 @@
 - `migrate_v2_32_character_creation.py` — Migration v2.32 — a world's character creation rules, the creation overrides, a player's character draft, the creation journal kind (TICKET-0126, BRIEF-0126-B; decisions J1', L2, B1, U1).
 - `migrate_v2_33_creator_review.py` — Migration v2.33 — the creator's review of a submitted character: the review columns, the approved character, the review batches (TICKET-0129, BRIEF-0129-B).
 - `migrate_v2_34_player_day.py` — Migration v2.34 — the active player character, the day's pin, publication and failures (TICKET-0128, BRIEF-0128-A).
+- `migrate_v2_35_schedule_places.py` — Migration v2.35 — an NPC may have no fixed place at a moment of the day (TICKET-0137, BRIEF-0137-A).
 - `observation_metrics.py` — Observation run metrics (TICKET-0051, BRIEF-0051-g, decision J2/Q).
 - `preview_npc_schedule.py` — Preview `where_is` / `who_is_at` / `unresolved_npcs` — the concrete reader for `world.current_phase` (T-A1) and the live-gate instrument for TICKET-0074, BRIEF-0074-a.
 - `preview_tick_context.py` — Preview the full-interiority briefing a world tick would send to one NPC (TICKET-0014, BRIEF-0014-a; TICKET-0015, BRIEF-0015-a adds --interval) — the concrete reader for `assemble_tick_context` in this brief, and the live-gate instrument for the T1 review.
@@ -647,6 +648,7 @@
 - `sandbox_apply.py` — G1 check for TICKET-0132 (BRIEF-0132-B) -- only the sandbox applies a day's proposals unreviewed (INV-72).
 - `sandbox_env.py` — G1 check for TICKET-0132 (BRIEF-0132-A) -- the sandbox environment resolves its own file, never combines with an explicit URL, and its copy replaces the sandbox file with prod's.
 - `scene_join_target.py` — G1 check for TICKET-0032 (BRIEF-0032-a) — scene/join deterministic targeted join (`target_gathering_id`).
+- `schedule_places.py` — G1 check for TICKET-0137 (BRIEF-0137-A) -- at a moment of the day an NPC has one fixed place, or several where he may be found, and every reader of the schedule says so.
 - `schema_0024.py` — G1 gate for TICKET-0024 schema.
 - `schema_0025.py` — G1 gate for the `goal_prerequisite` table's real shape.
 - `schema_partition.py` — Hot/cold partition holds: world-engine-schema.md carries exactly one current-version header line and no CHANGELOG content; the extracted world-engine-schema-changelog.md exists, has both boundary entries, and its newest entry matches the header version (newest-first invariant).

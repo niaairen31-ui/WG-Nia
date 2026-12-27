@@ -12,8 +12,8 @@ DS1 -- static, by import. `World.active_pc_id` is nullable with one FK to
    `models.DAY_RUN_FAILURE_CODES` equal C-01's tuples and, with
    `DayRunFailure`, are in `models.__all__`;
    `PASS_PLAY_STATUSES[-1] == "abandoned"`; `"day_run_failure"` is in
-   `_DIRECT_WORLD_SCOPED_DELETES`; `EXPECTED_STATIC_SCHEMA_VERSION ==
-   "v2.34"`; `scripts/migrate_v2_34_player_day.py` exists with
+   `_DIRECT_WORLD_SCOPED_DELETES`; `EXPECTED_STATIC_SCHEMA_VERSION` is
+   v2.34 or later; `scripts/migrate_v2_34_player_day.py` exists with
    `_PREVIOUS_VERSION = "v2.33"` (read by `ast`).
 DS2 -- fixture after `create_all`, raw INSERTs. A failure with stage `x` is
    refused, one with code `x` refused, one with `("plan", "crashed")`
@@ -178,7 +178,7 @@ def _ds1_constants() -> int:
         fail(f"DS1 PASS_PLAY_STATUSES is {pipeline.PASS_PLAY_STATUSES!r}")
     if "day_run_failure" not in worlds._DIRECT_WORLD_SCOPED_DELETES:
         fail("DS1 day_run_failure is not in _DIRECT_WORLD_SCOPED_DELETES")
-    if EXPECTED_STATIC_SCHEMA_VERSION != "v2.34":
+    if tuple(int(p) for p in EXPECTED_STATIC_SCHEMA_VERSION.lstrip("v").split(".")) < (2, 34):
         fail(f"DS1 EXPECTED_STATIC_SCHEMA_VERSION is {EXPECTED_STATIC_SCHEMA_VERSION!r}")
     if not MIGRATION.exists():
         fail(f"DS1 {MIGRATION.name} is missing")

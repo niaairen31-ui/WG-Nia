@@ -13,6 +13,11 @@ boot guard checks against the stored `schema_meta` row.
 
 ## CHANGELOG
 
+- **v2.35** — TICKET-0137, BRIEF-0137-A: an NPC may have no fixed place at
+  a moment of the day. `npc_schedule` holds one row per NPC, phase and
+  place: the unique index `idx_npc_schedule_npc_phase` (npc_id, phase)
+  gives way to `idx_npc_schedule_npc_phase_place` (npc_id, phase,
+  location_id). `migrate_v2_35_schedule_places.py` changes no row.
 - **v2.34** — TICKET-0128, BRIEF-0128-A: several player characters and
   the player's days. `world` gains `active_pc_id` (FK `character`, ON
   DELETE SET NULL); `pass_play` gains `quest_id` (FK `quest`),
