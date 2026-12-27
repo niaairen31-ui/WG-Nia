@@ -29,6 +29,11 @@ DA7 -- (TICKET-0137) the schedule. A moment or a place the comment does not
    the passage and the day, never a zone, « sans lieu fixe » third at most;
    that answer asks which places, all of the world's, and the ones ticked are
    proposed. Two places the comment names are taken without asking (DA1).
+DA8 -- (TICKET-0137) a comment read as a rewrite is asked whether it also
+   says something lasting, among the kinds that change a fiche; that
+   correction is proposed first and told to the rewrite; when it fails the
+   rewrite is still proposed, and the reason shown (DA4). A rename to the
+   name the fiche already has is refused (DA4).
 DA6 -- nothing but the journal. Over every case above, each table of the
    world's database keeps its row count and its rows' content; (AST) no
    `desk_*.py` module of the package writes, flushes or commits on `db`.
@@ -221,8 +226,8 @@ def rule_da1(db, jdb, ids) -> None:
     rewritten = {"texte": "Ailin attend, autrement."}
     after = "[RÉUSSITE] Ailin attend, autrement."
     cases = (
-        ("plus de détails", 1, ["passage", rewritten], [("passage", P1, after)]),
-        ("le garde est trop gentil", None, ["passage", "garde", {"texte": "Un garde crache."}],
+        ("plus de détails", 1, ["passage", "aucun", rewritten], [("passage", P1, after)]),
+        ("le garde est trop gentil", None, ["passage", "garde", "aucun", {"texte": "Un garde crache."}],
          [("passage", P2, "[ÉCHEC] Un garde crache.")]),
         ("Sa cape est rouge", 1, ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "oui", rewritten],
          [("fait_modifier", "Une cape bleue.", "Une cape rouge."), ("passage", P1, after)]),
@@ -386,6 +391,34 @@ def rule_da3(db, jdb, ids) -> None:
         fail(f"DA3: passages lead to steps {[day.step_of(n) for n in (1, 2, 3, 4)]}")
 
 
+def row_of_same_name(db, jdb, ids):
+    script("renommer", "Ailin", {"nom": "Ailin"})
+    return comment(db, jdb, ids, "Ailin nourrit les bêtes").error
+
+
+def rule_da8(db, jdb, ids) -> None:
+    from world_engine import desk_questions as dq
+
+    keys = [o.key for o in dq.also_question(True).options]
+    if keys[0] != dq.NONE_KEY or set(dq.TEXT_KINDS) & set(keys) or "horaire" not in keys:
+        fail(f"DA8: beside a rewrite, the desk may read {keys}")
+    seen = []
+    from world_engine import desk_writer
+
+    write = desk_writer.write_passage
+    desk_writer.write_passage = lambda *a, **k: seen.append(k["correction"]) or write(*a, **k)
+    try:
+        script("passage", "horaire", "Ailin", "matin", "Cour", {"occupation": "Donne la moulée"}, {"texte": "Elle nourrit."})
+        row = comment(db, jdb, ids, "le matin, c'est elle qui donne la moulée dans la Cour")
+    finally:
+        desk_writer.write_passage = write
+    got = [(p.kind, p.after_text) for p in proposals(jdb, row)]
+    if got != [("horaire", "Matin : Cour — Donne la moulée"), ("passage", "[RÉUSSITE] Elle nourrit.")] or row.status != "ready":
+        fail(f"DA8: a passage and a habit give {got}, {row.status} ({row.error})")
+    if seen != ["Horaire de Ailin. Matin : Cour — Donne la moulée"]:
+        fail(f"DA8: the rewrite is told {seen}")
+
+
 def rule_da4(db, jdb, ids) -> None:
     from world_engine.ollama_client import OllamaError
 
@@ -393,6 +426,8 @@ def rule_da4(db, jdb, ids) -> None:
         ("qui ?", ["fait_modifier", "aucun"], 0),
         ("appelle-la autrement", ["renommer", "Ailin", {"nom": "Zed"}], 0),
         ("appelle-la Millys", ["renommer", "Ailin", {"nom": "Millys"}], 0),
+        ("Ailin nourrit les bêtes", ["renommer", "Ailin", {"nom": "Ailin"}], 0),
+        ("plus sombre, et appelle-la Millys", ["passage", "renommer", "Ailin", {"nom": "Millys"}, {"texte": "Sombre."}], 1),
         ("sa cape est rouge", ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "oui", {"texte": " "}], 1),
         ("ollama", [OllamaError("éteint")], 0),
     )
@@ -405,6 +440,8 @@ def rule_da4(db, jdb, ids) -> None:
     from world_engine import desk_agent as agent
     from world_engine.models import Batch
 
+    if row_of_same_name(db, jdb, ids) != agent.SAME_NAME.format(name="Ailin"):
+        fail("DA4: a rename to the same name does not say so")
     saved = db.get(Batch, ids["batch"]).final_result
     for text, want in (("[BLOQUÉ] Ailin attend.", agent.ALREADY_BLOCKED), ("La journée n'a pas pu commencer.", agent.NO_STEP)):
         db.get(Batch, ids["batch"]).final_result = text
@@ -418,7 +455,7 @@ def rule_da4(db, jdb, ids) -> None:
 
 
 def rule_da5(db, jdb, ids) -> None:
-    script("passage", {"texte": "[ÉCHEC] Elle attend.\n\nSorel la regarde."})
+    script("passage", "aucun", {"texte": "[ÉCHEC] Elle attend.\n\nSorel la regarde."})
     made = proposals(jdb, comment(db, jdb, ids, "ajoute quelqu'un"))[0]
     if made.after_text != "[RÉUSSITE] ÉCHEC Elle attend.\nSorel la regarde." or "Sorel" not in (made.note or ""):
         fail(f"DA5: the rewrite is {made.after_text!r}, noted {made.note!r}")
@@ -448,7 +485,7 @@ def main() -> None:
         with Session(engine) as db, open_journal() as jdb:
             ids = fixture(db)
             before = _snapshot(engine)
-            for rule in (rule_da1, rule_da2, rule_da3, rule_da4, rule_da5, rule_da7):
+            for rule in (rule_da1, rule_da2, rule_da3, rule_da4, rule_da5, rule_da7, rule_da8):
                 try:
                     rule(db, jdb, ids)
                 except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
@@ -461,7 +498,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_agent -- DA1-DA7: ten kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
+    print("PASS: desk_agent -- DA1-DA8: ten kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
 
 
 if __name__ == "__main__":

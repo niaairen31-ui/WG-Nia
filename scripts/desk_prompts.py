@@ -37,7 +37,10 @@ temps que le passage.
 
 - Fais ce que le commentaire demande, et rends le passage conforme à la \
 correction déjà décidée s'il y en a une.
-- Garde tout le reste : les événements, leur issue, les personnes et les \
+- Enlève du passage tout ce que le commentaire contredit ou remplace : un \
+objet, un aliment, un geste ou une personne n'y reste pas à côté de ce qui \
+prend sa place.
+- Garde le reste : les événements, leur issue, les personnes et les \
 lieux nommés, et à peu près la longueur, sauf si le commentaire demande plus \
 ou moins.
 - N'ajoute aucun nom propre qui ne soit ni dans le passage, ni dans le \
@@ -47,6 +50,15 @@ commentaire, ni dans la correction.
 Réponds UNIQUEMENT avec un objet JSON valide sur une seule ligne :
 {"texte":"..."}\
 """
+
+# TICKET-0137: the only text that changed since TICKET-0133, old then new, for
+# `apply_ticket_0137_desk_prompts.py`.
+DESK_PASSAGE_FRAGMENT_0137 = ("""\
+- Garde tout le reste : les événements,""", """\
+- Enlève du passage tout ce que le commentaire contredit ou remplace : un \
+objet, un aliment, un geste ou une personne n'y reste pas à côté de ce qui \
+prend sa place.
+- Garde le reste : les événements,""")
 
 DESK_PASSAGE_USER_TEMPLATE = """\
 PASSAGE :

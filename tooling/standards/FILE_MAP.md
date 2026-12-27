@@ -43,7 +43,7 @@
 - `apply_ticket_0126_designer_prompts.py` — One-shot, idempotent delivery of the TICKET-0126 character designer's prompt heads (creation_subject, creation_design) onto the live DB (BRIEF-0126-F).
 - `apply_ticket_0133_desk_prompts.py` — One-shot, idempotent delivery of the TICKET-0133 desk's prompt heads (desk_decision, desk_passage, desk_fact, desk_name, desk_card) onto the live DB (BRIEF-0133-C).
 - `apply_ticket_0134_desk_rule_prompt.py` — One-shot, idempotent delivery of the desk's `desk_rule` prompt head onto the live DB (TICKET-0134, BRIEF-0134-D).
-- `apply_ticket_0137_desk_prompts.py` — One-shot, idempotent delivery of the desk's `desk_occupation` prompt head onto the live DB (TICKET-0137, BRIEF-0137-C).
+- `apply_ticket_0137_desk_prompts.py` — One-shot, idempotent delivery of the desk's `desk_occupation` prompt head and of the new `desk_passage` rule onto the live DB (TICKET-0137, BRIEF-0137-C, BRIEF-0137-D).
 - `backup.py` — Timestamped, rotated backup of the live world-engine database.
 - `bench_desk.py` — Bench the desk's decision models on labelled French comments: accuracy per step, time, and the confidence floor worth setting (TICKET-0133).
 - `cockpit.py` — Launch the World Engine Cockpit on 127.0.0.1:8000 (the sandbox on 8002).
@@ -527,6 +527,7 @@
 - `desk_cards.py` — G1 check for TICKET-0133 (BRIEF-0133-G) -- a request outside the desk's list is a card in « Suivi », in the sandbox and in prod, and « Accepté » gives a text to paste (C1, R2).
 - `desk_decisions.py` — G1 check for TICKET-0133 (BRIEF-0133-A) -- the desk's closed list, its questions and its decision client hold together, and the bench asks the same questions with nothing but Ollama.
 - `desk_journal.py` — G1 check for TICKET-0133 (BRIEF-0133-B) -- the desk journal is a file of its own that survives « Recopier », with its own schema, version and writers (INV-73).
+- `desk_prompt_delivery.py` — G1 check for TICKET-0137 (BRIEF-0137-D) -- the desk's new prompt texts reach a database that already has the desk, and keep what the creator changed.
 - `desk_replay.py` — G1 check for TICKET-0134 (BRIEF-0134-E) -- « Rejouer la journée » goes back to before the day, puts the accepted corrections back, and opens the day's next version (INV-75).
 - `desk_ui.py` — G1 check for TICKET-0133 (BRIEF-0133-F) -- the Atelier shows the desk: passages to comment, proposals under each comment, people without a fiche, and the closed list as served.
 - `door_coverage.py` — G1 check for TICKET-0039 (BRIEF-0039-e) — door coverage invariant.

@@ -9,7 +9,9 @@ the kept ones instead of asking them twice. The chain:
     sorte -> hors_liste: a « Suivi » card, and nothing else
           -> action_impossible: the commented passage, or which one; its step
              is proposed blocked, for « Rejouer », and a card asks the rule
-          -> passage: the commented passage, or which one
+          -> passage: the commented passage, or which one; then `suite`,
+             whether the comment also holds something lasting, which goes
+             through its own kind's steps before the rewrite
           -> fait_*: fiche, then fait (and facette when there is none to pick)
           -> horaire: fiche, moment, lieu (and lieux, ticked by the creator)
           -> renommer: fiche
@@ -38,6 +40,7 @@ from .decision_client import Question, decide
 from .desk_day import DeskDay, entity_candidates, facet_candidates, fact_candidates, germ_place
 from .desk_kinds import CONFIDENCE_FLOOR, INTENSITY_LABELS_FR, KIND_BY_KEY, OUT_OF_LIST, OUT_OF_LIST_LABEL
 from .facets import FACETS
+from .llm_parse import LlmParseError
 from .models import Entity, Fact
 from .models.journal import DeskComment, DeskDecision, DeskOption, DeskProposal
 from .prose_render import fact_text
@@ -53,6 +56,7 @@ NO_PERSON = "Je ne sais pas de quelle personne de la journée tu parles."
 NO_STEP = "Cette journée n'a pas d'étape à bloquer. Commente le passage qui raconte l'action, ou repars de la déclaration."
 ALREADY_BLOCKED = "Cette action est déjà bloquée dans la journée. Pour changer le texte, demande de réécrire le passage."
 NO_PLACE = "Ce monde n'a encore aucun lieu où placer quelqu'un."
+SAME_NAME = "La fiche s'appelle déjà « {name} » : ce n'est pas un nouveau nom. Dis autrement ce que tu veux changer."
 SAME_SCHEDULE = "L'horaire de « {name} » dit déjà cela."
 NAME_TAKEN = "Une fiche active s'appelle déjà « {name} »."
 
@@ -184,7 +188,29 @@ class _Run:
         return int(picked.value)
 
     def passage_kind(self) -> None:
-        self.rewrite(self._passage_number(), "")
+        """D1 (TICKET-0137): a comment on the text may also say something
+        lasting. That correction is worked out first, so that a question
+        comes before any proposal; when it fails, the rewrite is proposed all
+        the same and the reason shown."""
+        number = self._passage_number()
+        also = self.step("suite", dq.also_question(bool(self.day.germs))).key
+        correction, stopped = "", None
+        if also != dq.NONE_KEY:
+            try:
+                correction = self.lasting(also)
+            except (DeskStop, LlmParseError) as exc:
+                stopped = exc
+        self.rewrite(number, correction)
+        if stopped is not None:
+            raise stopped
+
+    def lasting(self, kind: str) -> str:
+        """The correction of the world's fiches, in words for the rewrite."""
+        return {
+            "fait_modifier": self.fact_change, "fait_ajouter": self.fact_add, "fait_retirer": self.fact_remove,
+            "horaire": self.schedule, "renommer": self.rename, "relation": self.relation,
+            "personnage_creer": self.character_new, "personnage_rattacher": self.character_attach,
+        }[kind]()
 
     def impossible(self) -> str:
         """B1 (TICKET-0134): the step is proposed blocked, with her reason;
@@ -287,6 +313,8 @@ class _Run:
         entity_id = self.entity("fiche").value
         before = self.name_of(entity_id)
         after = desk_writer.write_name(self.db, self.day.world_id, entity=before, comment=self.comment.body)
+        if after == before:
+            raise DeskStop(SAME_NAME.format(name=before))
         if name_taken(self.db, self.day.world_id, after, entity_id):
             raise DeskStop(NAME_TAKEN.format(name=after))
         self.propose("renommer", f"{before} devient {after}", {"entity_id": entity_id, "name": after},
@@ -387,11 +415,7 @@ class _Run:
         if kind == "passage":
             self.passage_kind()
             return
-        correction = {
-            "fait_modifier": self.fact_change, "fait_ajouter": self.fact_add, "fait_retirer": self.fact_remove,
-            "horaire": self.schedule, "renommer": self.rename, "relation": self.relation, "personnage_creer": self.character_new,
-            "personnage_rattacher": self.character_attach, "action_impossible": self.impossible,
-        }[kind]()
+        correction = self.impossible() if kind == "action_impossible" else self.lasting(kind)
         if not correction or self.comment.passage_number is None:
             return
         self.understood["correction"] = correction
@@ -435,7 +459,6 @@ def run_comment(db: Session, jdb: Session, comment: DeskComment, day: DeskDay, d
     """Read the comment as far as it goes and set its status; commits the
     journal. A proposal already made is kept when a later step fails."""
     from .decision_client import DecisionError
-    from .llm_parse import LlmParseError
     from .ollama_client import OllamaError
 
     try:

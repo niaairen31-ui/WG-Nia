@@ -18,7 +18,7 @@ from .models.journal import DeskCard, DeskComment, DeskDecision, DeskOption, Des
 from .writes.journal import current_generation
 
 STEP_LABELS_FR: dict[str, str] = {
-    "sorte": "Correction", "passage": "Passage", "fiche": "Fiche", "facette": "Sorte d'information", "fait": "Fait",
+    "sorte": "Correction", "passage": "Passage", "suite": "À retenir aussi", "fiche": "Fiche", "facette": "Sorte d'information", "fait": "Fait",
     "recit": "Passage à réécrire", "qui": "Qui ressent", "envers": "Envers", "sentiment": "Sentiment", "force": "Force",
     "personne": "Personne de la journée", "moment": "Moment", "lieu": "Lieu", "lieux": "Lieux possibles",
 }

@@ -135,7 +135,7 @@ def rule_dp2(engine, desk, ids) -> None:
     from world_engine.models import Character, Entity, Fact, FactDefault, ProposedMutation, Relation
 
     before = da._snapshot(engine)
-    desk.apply("mieux", ["passage", {"texte": "Ailin attend, trempée."}])
+    desk.apply("mieux", ["passage", "aucun", {"texte": "Ailin attend, trempée."}])
     if da._snapshot(engine) != before or desk.day()["corrected_text"] != f"[RÉUSSITE] Ailin attend, trempée.\n\n{da.P2}":
         fail(f"DP2: a passage gives {desk.day()['corrected_text']!r}")
     desk.apply("impossible", ["action_impossible", dict(da.RULE)], 2)
@@ -279,7 +279,7 @@ def rule_dp4(engine, desk, ids) -> None:
     if [p["status"] for p in answer["proposals"]] != ["proposed", "accepted"]:
         fail(f"DP4: « Tout accepter » -> {[p['status'] for p in answer['proposals']]}")
     half = desk.comment("rose", ["fait_modifier", "Aylin", "cape", {"texte": "Rose."}, "oui", {"texte": ""}])
-    da.script("passage", {"texte": "Autre."})
+    da.script("passage", "aucun", {"texte": "Autre."})
     again = desk.post(f"commentaires/{half['id']}/relancer").json()
     if again["status"] != "ready" or [p["status"] for p in again["proposals"]] != ["refused", "proposed"]:
         fail(f"DP4: « Relancer » -> {again['status']}, {[p['status'] for p in again['proposals']]}")

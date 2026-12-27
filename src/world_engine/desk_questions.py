@@ -23,6 +23,8 @@ YES, NO = "oui", "non"
 # confidence; and a moment without a fixed place.
 UNSAID, NO_FIXED_PLACE = "non_dit", "libre"
 NO_FIXED_PLACE_FR = "Sans lieu fixe, ou un autre lieu : je choisis dans la liste"
+# The kinds that change the day's text or its steps, never a fiche.
+TEXT_KINDS = ("passage", "action_impossible")
 # The steps she answers by ticking several options.
 MANY_STEPS = ("lieux",)
 MAX_CANDIDATES = 25
@@ -31,6 +33,7 @@ MAX_LABEL_CHARS = 220
 # O1: the same step, asked to the creator. `recit` is never asked.
 ASKED_FR: dict[str, str] = {
     "sorte": "Quelle correction demandes-tu ?",
+    "suite": "Le passage sera réécrit. Faut-il aussi retenir quelque chose dans les fiches ?",
     "passage": "De quel passage parles-tu ?",
     "personne": "De quelle personne de la journée parles-tu ?",
     "fiche": "De quelle fiche parles-tu ?",
@@ -104,6 +107,17 @@ def kind_question(has_germ: bool) -> Question:
     return Question(
         "La créatrice du monde commente le récit d'une journée. Quelle correction demande-t-elle ?",
         options + (Option(OUT_OF_LIST, OUT_OF_LIST_DESCRIPTION),))
+
+
+def also_question(has_germ: bool) -> Question:
+    """Asked once a comment is read as a rewrite: every kind that changes a
+    fiche, or nothing."""
+    kinds = [k for k in offered_kinds(has_germ) if k.key not in TEXT_KINDS]
+    return Question(
+        "Le passage sera réécrit. Le commentaire dit-il aussi quelque chose qui restera vrai après cette "
+        "journée, à écrire dans les fiches du monde ?",
+        (Option(NONE_KEY, "Rien de plus : il ne parle que de ce passage."),
+         *(Option(k.key, f"{k.label}. {k.description} Exemple : « {k.example} »") for k in kinds)))
 
 
 def narrative_question() -> Question:
