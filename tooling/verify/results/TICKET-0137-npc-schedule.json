@@ -1,0 +1,52 @@
+{
+  "ticket": "TICKET-0137-npc-schedule",
+  "when": "2026-12-27T18:31:22.808248+00:00",
+  "green": true,
+  "checks": [
+    {
+      "check": "schedule_places.py",
+      "status": "PASS",
+      "msg": "PASS: schedule_places -- SP1-SP5: one fixed place or several, migrated, written, read, shown and promoted"
+    },
+    {
+      "check": "day_habits.py",
+      "status": "PASS",
+      "msg": "PASS: day_habits -- DH1-DH7: the narrator knows who is usually there, and the schedule comes first"
+    },
+    {
+      "check": "desk_agent.py",
+      "status": "PASS",
+      "msg": "PASS: desk_agent -- DA1-DA8: ten kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched"
+    },
+    {
+      "check": "desk_apply.py",
+      "status": "PASS",
+      "msg": "PASS: desk_apply -- DP1-DP6: one door, the sandbox only; ten kinds applied and read back; refusals write nothing"
+    },
+    {
+      "check": "desk_journal.py",
+      "status": "PASS",
+      "msg": "PASS: desk_journal -- DJ1-DJ10: the journal's own file, metadata, version, migration, writers and day versions; it survives a copy"
+    },
+    {
+      "check": "desk_replay.py",
+      "status": "PASS",
+      "msg": "PASS: desk_replay -- RP1-RP8: the way back, the corrections put back once, the versions, and refusals that change nothing"
+    },
+    {
+      "check": "desk_ui.py",
+      "status": "PASS",
+      "msg": "PASS: desk_ui -- DU1-DU7: the desk under the day, its thread, its people, its list and its replay, built"
+    },
+    {
+      "check": "desk_prompt_delivery.py",
+      "status": "PASS",
+      "msg": "PASS: desk_prompt_delivery -- PD1-PD4: the new texts delivered once, the creator's edits kept"
+    },
+    {
+      "check": "corpus_gate.py",
+      "status": "PASS",
+      "msg": "PASS: corpus_gate \u2014 226 check(s) discovered, 226 executed, 226 passed"
+    }
+  ]
+}

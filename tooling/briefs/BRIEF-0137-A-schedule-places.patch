@@ -1,0 +1,895 @@
+diff --git a/frontend/src/creation/ScheduleEditor.svelte b/frontend/src/creation/ScheduleEditor.svelte
+index bf07e58..43f9245 100644
+--- a/frontend/src/creation/ScheduleEditor.svelte
++++ b/frontend/src/creation/ScheduleEditor.svelte
+@@ -14,6 +14,10 @@
+      GoalsEditor, this loads its own data (Sheet.svelte's `detail` never
+      carries schedule rows -- confirmed against crud/entities.py's
+      get_entity, mini-RECON item 5). */
++
++  /* TICKET-0137 (B2): a phase holds a list of places. One is a fixed place;
++     several mean « sans lieu fixe », the NPC may be found at any of them. An
++     empty picker is dropped on save. */
+   import { SCHEDULE_PHASES, PHASE_LABELS } from './schedule.js';
+   import { creationState } from './state.svelte.js';
+   import { scheduleState, loadSchedule, saveSchedule } from './schedulePanel.svelte.js';
+@@ -21,7 +25,7 @@
+   let { entityId, legacyDoc } = $props();
+ 
+   let draft = $state(
+-    Object.fromEntries(SCHEDULE_PHASES.map((phase) => [phase, { location_id: '', standing_goal_id: '' }])),
++    Object.fromEntries(SCHEDULE_PHASES.map((phase) => [phase, { places: [''], standing_goal_id: '' }])),
+   );
+ 
+   $effect(() => {
+@@ -34,7 +38,7 @@
+   $effect(() => {
+     for (const phase of SCHEDULE_PHASES) {
+       const row = scheduleState.rows.find((r) => r.phase === phase);
+-      draft[phase].location_id = row?.location_id || '';
++      draft[phase].places = row?.places?.length ? row.places.map((p) => p.location_id) : [''];
+       draft[phase].standing_goal_id = row?.standing_goal_id || '';
+     }
+   });
+@@ -42,11 +46,11 @@
+   const locationOptions = $derived((creationState.entities || []).filter((e) => e.type === 'location'));
+ 
+   async function onSave() {
+-    const rows = SCHEDULE_PHASES.map((phase) => ({
++    const rows = SCHEDULE_PHASES.flatMap((phase) => [...new Set(draft[phase].places)].map((location_id) => ({
+       phase,
+-      location_id: draft[phase].location_id,
++      location_id,
+       standing_goal_id: draft[phase].standing_goal_id,
+-    }));
++    })));
+     await saveSchedule(legacyDoc, entityId, rows);
+   }
+ </script>
+@@ -59,12 +63,18 @@
+       <div class="row-card">
+         <div class="field-grid">
+           <div class="field-row"><label>{PHASE_LABELS[phase]}</label>
+-            <select bind:value={draft[phase].location_id}>
+-              <option value="">— vide —</option>
+-              {#each locationOptions as loc (loc.id)}
+-                <option value={loc.id}>{loc.name}</option>
+-              {/each}
+-            </select>
++            {#each draft[phase].places as _place, i (i)}
++              <select bind:value={draft[phase].places[i]}>
++                <option value="">— vide —</option>
++                {#each locationOptions as loc (loc.id)}
++                  <option value={loc.id}>{loc.name}</option>
++                {/each}
++              </select>
++            {/each}
++            {#if draft[phase].places.filter(Boolean).length > 1}<span class="empty">Sans lieu fixe : dans l'un de ces lieux.</span>{/if}
++            {#if draft[phase].places.every(Boolean)}
++              <button class="btn-ghost" onclick={() => draft[phase].places.push('')}>+ Ajouter un lieu possible</button>
++            {/if}
+           </div>
+           <div class="field-row"><label>Occupation</label>
+             <select bind:value={draft[phase].standing_goal_id}>
+diff --git a/frontend/src/creation/SchedulePanel.svelte b/frontend/src/creation/SchedulePanel.svelte
+index d35c7bd..cbb7828 100644
+--- a/frontend/src/creation/SchedulePanel.svelte
++++ b/frontend/src/creation/SchedulePanel.svelte
+@@ -54,7 +54,7 @@
+           <div class="empty">Personne.</div>
+         {:else}
+           {#each group.npcs as npc (npc.npc_id)}
+-            <span class="badge b-other" style="margin:2px 4px 0 0;">{npc.name} <span style="opacity:0.6">({npc.source})</span></span>
++            <span class="badge b-other" style="margin:2px 4px 0 0;">{npc.name} <span style="opacity:0.6">({npc.source}{npc.no_fixed_place ? ', sans lieu fixe' : ''})</span></span>
+           {/each}
+         {/if}
+       </div>
+diff --git a/scripts/migrate_v2_35_schedule_places.py b/scripts/migrate_v2_35_schedule_places.py
+new file mode 100644
+index 0000000..223e3cd
+--- /dev/null
++++ b/scripts/migrate_v2_35_schedule_places.py
+@@ -0,0 +1,127 @@
++"""Migration v2.35 — an NPC may have no fixed place at a moment of the day (TICKET-0137, BRIEF-0137-A).
++
++Index only, no row is written: the unique index `idx_npc_schedule_npc_phase`
++(npc_id, phase) gives way to `idx_npc_schedule_npc_phase_place` (npc_id,
++phase, location_id), so a phase may hold several places.
++
++Refuses to run on a database whose `schema_meta.static_version` is older
++than v2.34. Idempotent: each statement runs only while still needed. One raw
++transaction. Post-checks, before `schema_meta` moves: the new index is there
++and unique, the old one is gone, the row count is unchanged.
++
++Run from the project root, both cockpits stopped, once per environment:
++
++    python scripts/migrate_v2_35_schedule_places.py
++"""
++
++from __future__ import annotations
++
++import os
++import sys
++from datetime import UTC, datetime
++from pathlib import Path
++
++SRC = Path(__file__).resolve().parent.parent / "src"
++sys.path.insert(0, str(SRC))
++
++_env = os.environ.get("WORLD_ENGINE_ENV")
++if not _env and not os.environ.get("WORLD_ENGINE_DATABASE_URL"):
++    print(
++        "migrate_v2_35_schedule_places.py refuses to run without WORLD_ENGINE_ENV "
++        "or WORLD_ENGINE_DATABASE_URL set (fail-closed, TICKET-0049) — got: "
++        f"{_env or 'unset'}.",
++        file=sys.stderr,
++    )
++    sys.exit(1)
++
++from sqlalchemy import text  # noqa: E402
++from sqlmodel import Session  # noqa: E402
++
++from world_engine import models  # noqa: E402
++from world_engine.db import engine  # noqa: E402
++
++_PREVIOUS_VERSION = "v2.34"
++_THIS_VERSION = "v2.35"
++_OLD_INDEX = "idx_npc_schedule_npc_phase"
++_NEW_INDEX = "idx_npc_schedule_npc_phase_place"
++
++
++def _version_key(version: str) -> tuple[int, int]:
++    major, minor = version.lstrip("v").split(".")
++    return int(major), int(minor)
++
++
++def _refuse() -> None:
++    with engine.connect() as conn:
++        row = conn.execute(text("SELECT static_version FROM schema_meta WHERE id = 1")).first()
++    if row is None or _version_key(row[0]) < _version_key(_PREVIOUS_VERSION):
++        found = row[0] if row is not None else "no schema_meta row"
++        raise SystemExit(
++            f"Migration v2.35 refused: the database is at {found!r}; run the migrations "
++            f"up to {_PREVIOUS_VERSION} first."
++        )
++
++
++def _indexes() -> dict[str, bool]:
++    """Index name -> unique, on `npc_schedule`."""
++    with engine.connect() as conn:
++        return {row[1]: bool(row[2]) for row in conn.execute(text("PRAGMA index_list(npc_schedule)"))}
++
++
++def _count() -> int:
++    with engine.connect() as conn:
++        return conn.execute(text("SELECT COUNT(*) FROM npc_schedule")).scalar_one()
++
++
++def _apply() -> list[str]:
++    held, done = _indexes(), []
++    with engine.begin() as conn:
++        if _OLD_INDEX in held:
++            conn.execute(text(f"DROP INDEX {_OLD_INDEX}"))
++            done.append(f"{_OLD_INDEX} dropped")
++        if _NEW_INDEX not in held:
++            conn.execute(text(f"CREATE UNIQUE INDEX {_NEW_INDEX} ON npc_schedule (npc_id, phase, location_id)"))
++            done.append(f"{_NEW_INDEX} created")
++    return done
++
++
++def _post_checks(before: int) -> None:
++    held, problems = _indexes(), []
++    if held.get(_NEW_INDEX) is not True:
++        problems.append(f"{_NEW_INDEX} is missing or not unique")
++    if _OLD_INDEX in held:
++        problems.append(f"{_OLD_INDEX} is still there")
++    if _count() != before:
++        problems.append(f"npc_schedule row count {before} -> {_count()}")
++    if problems:
++        raise SystemExit("Migration v2.35 aborted, post-check failed: " + "; ".join(problems) + ".")
++    print(f"Post-check: {_NEW_INDEX} in place; {before} schedule row(s) kept.")
++
++
++def _converge_schema_meta() -> None:
++    with Session(engine) as session:
++        row = session.get(models.SchemaMeta, 1)
++        if _version_key(row.static_version) < _version_key(_THIS_VERSION):
++            previous = row.static_version
++            row.static_version = _THIS_VERSION
++            row.updated_at = datetime.now(UTC)
++            session.add(row)
++            print(f"Row: updated schema_meta.id=1: {previous!r} -> {_THIS_VERSION!r}")
++        else:
++            print(f"Row: schema_meta.id=1 already at {row.static_version!r} — nothing to do")
++        session.commit()
++
++
++def main() -> None:
++    print("Migration v2.35 — an NPC may have no fixed place at a moment of the day")
++    _refuse()
++    before = _count()
++    applied = _apply()
++    print("Applied: " + ", ".join(applied) + "." if applied else "Nothing to do.")
++    _post_checks(before)
++    _converge_schema_meta()
++    print("\nMigration v2.35 applied.")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/preview_npc_schedule.py b/scripts/preview_npc_schedule.py
+index 718e204..7fe19a7 100644
+--- a/scripts/preview_npc_schedule.py
++++ b/scripts/preview_npc_schedule.py
+@@ -65,7 +65,7 @@ def _print_npc_mode(npc_id: str, phase: str | None, db: Session) -> None:
+     print(f"Day for {_name(npc_id, db)}:")
+     for p in phases:
+         res = where_is(npc_id, p, db, is_present=is_present_for[p])
+-        location = _name(res.location_id, db) if res.location_id else "None"
++        location = ", ".join(_name(p, db) for p in res.places) or "None"
+         goal_suffix = f", standing_goal_id={res.standing_goal_id}" if res.standing_goal_id else ""
+         print(f"  {p:12s} source={res.source:16s} location={location}{goal_suffix}")
+ 
+diff --git a/src/world_engine/cockpit/crud/goals.py b/src/world_engine/cockpit/crud/goals.py
+index dc4e1ca..9374600 100644
+--- a/src/world_engine/cockpit/crud/goals.py
++++ b/src/world_engine/cockpit/crud/goals.py
+@@ -52,6 +52,7 @@ from ...models import (
+ )
+ from ...prompt_registry import PROMPT_REGISTRY, effective_model
+ from ...prompt_store import current_prompt, get_version, list_versions
++from ...schedule_reads import schedule_rows
+ from ...tick_normalize import _EVENT_TYPES
+ from ...writes import (
+     KNOWLEDGE_LEVELS,
+@@ -416,30 +417,26 @@ def detach_goal_agenda_link_route(link_id: str, db: DbSession = Depends(get_sess
+     }
+ 
+ 
+-def _schedule_row_dict(row: Optional[NpcSchedule], phase: str, db: DbSession) -> dict:
++def _schedule_row_dict(rows: list[NpcSchedule], phase: str, db: DbSession) -> dict:
+     """One day-row, present or absent (T-C1, B1) — `_list_schedule` always
+     returns exactly `len(SCHEDULE_PHASES)` of these, in order, so an absent
+-    phase renders as an empty slot rather than a missing list element."""
+-    if row is None:
+-        return {
+-            "phase": phase, "location_id": None, "location_name": None,
+-            "standing_goal_id": None, "standing_goal_description": None,
+-        }
+-    location = db.get(Entity, row.location_id)
+-    goal = db.get(NpcGoal, row.standing_goal_id) if row.standing_goal_id else None
++    phase renders as an empty slot rather than a missing list element.
++    `places` holds the phase's one place, or each place of a phase without a
++    fixed one (TICKET-0137, B2)."""
++    goal_id = rows[0].standing_goal_id if rows else None
++    goal = db.get(NpcGoal, goal_id) if goal_id else None
++    places = [(r.location_id, db.get(Entity, r.location_id)) for r in rows]
+     return {
+         "phase": phase,
+-        "location_id": row.location_id,
+-        "location_name": location.name if location else row.location_id,
+-        "standing_goal_id": row.standing_goal_id,
++        "places": sorted(({"location_id": i, "location_name": e.name if e else i} for i, e in places),
++                         key=lambda p: p["location_name"].casefold()),
++        "standing_goal_id": goal_id,
+         "standing_goal_description": goal.description if goal else None,
+     }
+ 
+ 
+ def _list_schedule(entity_id: str, db: DbSession) -> list[dict]:
+-    rows = db.exec(select(NpcSchedule).where(NpcSchedule.npc_id == entity_id)).all()
+-    by_phase = {r.phase: r for r in rows}
+-    return [_schedule_row_dict(by_phase.get(phase), phase, db) for phase in SCHEDULE_PHASES]
++    return [_schedule_row_dict(schedule_rows(db, entity_id, phase), phase, db) for phase in SCHEDULE_PHASES]
+ 
+ 
+ @router.get("/entities/{entity_id}/schedule")
+@@ -467,7 +464,8 @@ def set_entity_schedule(
+     """Full-replace `npc_schedule` for one NPC (T-C1, E1) — creator CRUD,
+     a direct canonical write with no `proposed_mutation` checkpoint, on
+     `write_npc_schedule` (the ONLY write site). Rows absent from
+-    `body.rows` are deleted — full replace, not an accumulating list."""
++    `body.rows` are deleted — full replace, not an accumulating list. A phase
++    without a fixed place comes as one row per place."""
+     entity = _get_entity(db, entity_id)
+     if entity.world_id != _world_id(db):
+         raise HTTPException(404, f"Entity {entity_id!r} not found")
+diff --git a/src/world_engine/cockpit/crud/locations.py b/src/world_engine/cockpit/crud/locations.py
+index e12245e..5606a75 100644
+--- a/src/world_engine/cockpit/crud/locations.py
++++ b/src/world_engine/cockpit/crud/locations.py
+@@ -420,7 +420,8 @@ def get_location_schedule(location_id: str, db: DbSession = Depends(get_session)
+         for npc_id in who_is_at(location_id, phase, db, is_present=is_present):
+             entity = db.get(Entity, npc_id)
+             resolution = where_is(npc_id, phase, db, is_present=is_present)
+-            npcs.append({"npc_id": npc_id, "name": entity.name if entity else npc_id, "source": resolution.source})
++            npcs.append({"npc_id": npc_id, "name": entity.name if entity else npc_id, "source": resolution.source,
++                         "no_fixed_place": len(resolution.places) > 1})
+         unresolved = [
+             _schedule_npc_brief(npc_id, db)
+             for npc_id in unresolved_npcs(phase, db, is_present=is_present)
+diff --git a/src/world_engine/context.py b/src/world_engine/context.py
+index ed0631d..7511155 100644
+--- a/src/world_engine/context.py
++++ b/src/world_engine/context.py
+@@ -304,7 +304,7 @@ def _standing_is_concordant(npc_id: str, location_id: str, session: Session) ->
+     if world is None:
+         return False
+     resolution = where_is(npc_id, world.current_phase, session, is_present=True)
+-    return resolution.location_id == location_id
++    return location_id in resolution.places
+ 
+ 
+ def _npc_context_standing(npc_id: str, location_id: str, session: Session) -> str:
+diff --git a/src/world_engine/models/schedule.py b/src/world_engine/models/schedule.py
+index 75a352a..720bbb8 100644
+--- a/src/world_engine/models/schedule.py
++++ b/src/world_engine/models/schedule.py
+@@ -32,7 +32,10 @@ SCHEDULE_PHASES: tuple[str, ...] = ("matin", "apres-midi", "soir", "nuit")
+ # npc_schedule  (standing per-phase location default, schema v1.92,
+ # TICKET-0074, BRIEF-0074-a)
+ #
+-# One row per NPC per phase. Curated config (location_type_catalog family):
++# One row per NPC, phase and place. One row for a phase: the NPC has a fixed
++# place then. Several: no fixed place, he may be found at any of them (schema
++# v2.35, TICKET-0137, B2); the writer keeps one `standing_goal_id` for them
++# all. Curated config (location_type_catalog family):
+ # no `change_history`, written ONLY via `writes.write_npc_schedule`
+ # (full-replace per NPC). Sparse by decision (B1) -- absence of a row is
+ # legal and handled by the `schedule_reads.py` accessor's fallback.
+@@ -41,15 +44,15 @@ class NpcSchedule(SQLModel, table=True):
+     __tablename__ = "npc_schedule"
+     __table_args__ = (
+         CheckConstraint("phase IN ('matin','apres-midi','soir','nuit')", name="ck_npc_schedule_phase"),
+-        # One row per NPC per phase. When a calendar lands (A2's reactivation),
+-        # this does NOT widen to (npc_id, phase, day_kind): SQLite treats NULLs as
++        # A place once per NPC and phase. When a calendar lands (A2's reactivation),
++        # this does NOT widen with `day_kind`: SQLite treats NULLs as
+         # DISTINCT inside a UNIQUE index, so the widened index would silently stop
+         # guaranteeing uniqueness for every default row. The correct path is the
+         # `faction_membership` partial-unique idiom (models/canon_faction.py):
+         # one partial UNIQUE `WHERE day_kind IS NULL`, one `WHERE day_kind IS NOT
+         # NULL`. Recorded now so the migration that adds the calendar does not
+         # have to rediscover it.
+-        Index("idx_npc_schedule_npc_phase", "npc_id", "phase", unique=True),
++        Index("idx_npc_schedule_npc_phase_place", "npc_id", "phase", "location_id", unique=True),
+         # Drives who_is_at -- the inverse read the resolution chain uses most.
+         Index("idx_npc_schedule_location_phase", "location_id", "phase"),
+     )
+diff --git a/src/world_engine/schedule_reads.py b/src/world_engine/schedule_reads.py
+index 216168c..6624686 100644
+--- a/src/world_engine/schedule_reads.py
++++ b/src/world_engine/schedule_reads.py
+@@ -60,15 +60,26 @@ FUTURE_PRECEDENCE: tuple[str, ...] = (
+ class Resolution:
+     npc_id: str
+     phase: str
+-    location_id: Optional[str]
++    location_id: Optional[str]  # None too when the phase has no fixed place
+     source: str
+     standing_goal_id: Optional[str] = None
++    # Where he may be: the one place, or each place of a phase without a fixed
++    # one (TICKET-0137, B2). Empty only when unknown.
++    places: tuple[str, ...] = ()
+ 
+ 
+ # Each lookup takes (npc_id, phase, session) and returns None (no answer
+-# from this source) or a `(location_id, standing_goal_id)` pair.
++# from this source) or a `(places, standing_goal_id)` pair, `places` non-empty.
+ # `standing_goal_id` is always None except for `_lookup_schedule`.
+-_LookupResult = Optional[tuple[str, Optional[str]]]
++_LookupResult = Optional[tuple[tuple[str, ...], Optional[str]]]
++
++
++def schedule_rows(db: Session, npc_id: str, phase: str) -> list[NpcSchedule]:
++    """The NPC's rows for one phase, one per place, in a stable order."""
++    return list(db.exec(
++        select(NpcSchedule).where(NpcSchedule.npc_id == npc_id, NpcSchedule.phase == phase)
++        .order_by(NpcSchedule.location_id)
++    ).all())
+ 
+ 
+ def _lookup_gathering(npc_id: str, phase: str, db: Session) -> _LookupResult:
+@@ -82,21 +93,19 @@ def _lookup_gathering(npc_id: str, phase: str, db: Session) -> _LookupResult:
+             Gathering.dissolved_at.is_(None),
+         )
+     ).first()
+-    return (row.location_id, None) if row is not None else None
++    return ((row.location_id,), None) if row is not None else None
+ 
+ 
+ def _lookup_current_location(npc_id: str, phase: str, db: Session) -> _LookupResult:
+     character = db.get(Character, npc_id)
+     if character is None or character.current_location_id is None:
+         return None
+-    return (character.current_location_id, None)
++    return ((character.current_location_id,), None)
+ 
+ 
+ def _lookup_schedule(npc_id: str, phase: str, db: Session) -> _LookupResult:
+-    row = db.exec(
+-        select(NpcSchedule).where(NpcSchedule.npc_id == npc_id, NpcSchedule.phase == phase)
+-    ).first()
+-    return (row.location_id, row.standing_goal_id) if row is not None else None
++    rows = schedule_rows(db, npc_id, phase)
++    return (tuple(r.location_id for r in rows), rows[0].standing_goal_id) if rows else None
+ 
+ 
+ def _lookup_unknown(npc_id: str, phase: str, db: Session) -> _LookupResult:
+@@ -125,10 +134,10 @@ def where_is(npc_id: str, phase: str, db: Session, *, is_present: bool) -> Resol
+             return Resolution(npc_id=npc_id, phase=phase, location_id=None, source="unknown")
+         result = _SOURCE_LOOKUPS[name](npc_id, phase, db)
+         if result is not None:
+-            location_id, standing_goal_id = result
++            places, standing_goal_id = result
+             return Resolution(
+-                npc_id=npc_id, phase=phase, location_id=location_id,
+-                source=name, standing_goal_id=standing_goal_id,
++                npc_id=npc_id, phase=phase, location_id=places[0] if len(places) == 1 else None,
++                source=name, standing_goal_id=standing_goal_id, places=places,
+             )
+     return Resolution(npc_id=npc_id, phase=phase, location_id=None, source="unknown")
+ 
+@@ -157,14 +166,15 @@ def _active_npc_ids(db: Session, world_id: Optional[str] = None) -> list[str]:
+ def who_is_at(
+     location_id: str, phase: str, db: Session, *, is_present: bool, world_id: Optional[str] = None,
+ ) -> list[str]:
+-    """NPCs `where_is` resolves to `location_id` at `phase`. Scoped to the
++    """NPCs `where_is` resolves to `location_id` at `phase`, those without a
++    fixed place then included when it is one of their places. Scoped to the
+     alive, active NPCs of `world_id`'s world (None: the ACTIVE world). One
+     resolution rule, two readers (this and `unresolved_npcs`); neither
+     reimplements precedence."""
+     return [
+         npc_id
+         for npc_id in _active_npc_ids(db, world_id)
+-        if where_is(npc_id, phase, db, is_present=is_present).location_id == location_id
++        if location_id in where_is(npc_id, phase, db, is_present=is_present).places
+     ]
+ 
+ 
+diff --git a/src/world_engine/schema_version.py b/src/world_engine/schema_version.py
+index a80f163..323694f 100644
+--- a/src/world_engine/schema_version.py
++++ b/src/world_engine/schema_version.py
+@@ -12,4 +12,4 @@ statically checks this constant against the doc header.
+ 
+ from __future__ import annotations
+ 
+-EXPECTED_STATIC_SCHEMA_VERSION: str = "v2.34"
++EXPECTED_STATIC_SCHEMA_VERSION: str = "v2.35"
+diff --git a/src/world_engine/writes/config.py b/src/world_engine/writes/config.py
+index 2513598..5c2d978 100644
+--- a/src/world_engine/writes/config.py
++++ b/src/world_engine/writes/config.py
+@@ -418,6 +418,21 @@ def upsert_conversation_window_config(
+     return new_row
+ 
+ 
++def _require_standing_goal(db: Session, npc_id: str, standing_goal_id: str) -> None:
++    # Raw SQL, not the NpcGoal ORM class: N1 (npc_goal_read.py) scopes
++    # ORM/content access to context-assembly modules; a write-time FK
++    # + business-rule probe is a different kind of access, same as
++    # `write_npc_schedule`'s own DELETE.
++    goal_row = db.execute(
++        text("SELECT npc_id, kind FROM npc_goal WHERE id = :id"), {"id": standing_goal_id},
++    ).first()
++    if goal_row is None or goal_row.npc_id != npc_id or goal_row.kind != "standing":
++        raise ValueError(
++            f"write_npc_schedule: standing_goal_id {standing_goal_id!r} is not a "
++            f"'standing' npc_goal belonging to {npc_id!r}"
++        )
++
++
+ def write_npc_schedule(
+     db: Session,
+     *,
+@@ -431,8 +446,10 @@ def write_npc_schedule(
+ 
+     Each item is `{"phase": str, "location_id": str, "standing_goal_id":
+     str | None}` — validated all-or-nothing before any write: `phase` in
+-    `SCHEDULE_PHASES`, no duplicate phase within one payload (defense in
+-    depth — `idx_npc_schedule_npc_phase` is the structural guard),
++    `SCHEDULE_PHASES`; several items may share a phase, one per place (the
++    NPC has no fixed place then, TICKET-0137), never the same place twice
++    (defense in depth — `idx_npc_schedule_npc_phase_place` is the structural
++    guard) and never two occupations for one phase;
+     `location_id` resolves to an ACTIVE, non-zone location of the same world
+     (zone: `ZoneRefusal`, a `ValueError`), and `standing_goal_id`, when
+     present, is a `kind == "standing"` `npc_goal` row of `npc_id`.
+@@ -441,7 +458,7 @@ def write_npc_schedule(
+     the delete runs, nothing is inserted (B1, sparse table).
+     """
+     clean: list[tuple[str, str, Optional[str]]] = []
+-    seen_phases: set[str] = set()
++    occupations: dict[str, Optional[str]] = {}
+     for item in rows:
+         phase = str(item.get("phase") or "").strip()
+         location_id = str(item.get("location_id") or "").strip()
+@@ -449,9 +466,10 @@ def write_npc_schedule(
+ 
+         if phase not in SCHEDULE_PHASES:
+             raise ValueError(f"write_npc_schedule: invalid phase {phase!r}")
+-        if phase in seen_phases:
+-            raise ValueError(f"write_npc_schedule: duplicate phase {phase!r}")
+-        seen_phases.add(phase)
++        if any(phase == p and location_id == loc for p, loc, _goal in clean):
++            raise ValueError(f"write_npc_schedule: the same place twice for {phase!r}")
++        if occupations.setdefault(phase, standing_goal_id) != standing_goal_id:
++            raise ValueError(f"write_npc_schedule: two occupations for {phase!r}")
+ 
+         location = db.get(Entity, location_id)
+         if (
+@@ -467,20 +485,7 @@ def write_npc_schedule(
+         require_visitable(db, location_id, what=f"Horaire ({phase})")
+ 
+         if standing_goal_id is not None:
+-            # Raw SQL, not the NpcGoal ORM class: N1 (npc_goal_read.py) scopes
+-            # ORM/content access to context-assembly modules; a write-time FK
+-            # + business-rule probe is a different kind of access, same as
+-            # this function's own DELETE below.
+-            goal_row = db.execute(
+-                text("SELECT npc_id, kind FROM npc_goal WHERE id = :id"),
+-                {"id": standing_goal_id},
+-            ).first()
+-            if goal_row is None or goal_row.npc_id != npc_id or goal_row.kind != "standing":
+-                raise ValueError(
+-                    f"write_npc_schedule: standing_goal_id {standing_goal_id!r} is not a "
+-                    f"'standing' npc_goal belonging to {npc_id!r}"
+-                )
+-
++            _require_standing_goal(db, npc_id, standing_goal_id)
+         clean.append((phase, location_id, standing_goal_id))
+ 
+     _record_schedule_contacts(db, world_id=world_id, npc_id=npc_id, clean=clean)
+diff --git a/src/world_engine/writes/zone_promotion.py b/src/world_engine/writes/zone_promotion.py
+index 07dc5c6..a78ef81 100644
+--- a/src/world_engine/writes/zone_promotion.py
++++ b/src/world_engine/writes/zone_promotion.py
+@@ -137,13 +137,12 @@ def promotion_preview(db: Session, parent_id: Optional[str], *, child_id: Option
+ def _retarget_schedules(db: Session, world_id: str, preview: dict, parent_id: str, child_id: str, changed_by: str) -> None:
+     for npc_id in sorted({row["npc_id"] for row in preview["schedules"]}):
+         rows = db.exec(select(NpcSchedule).where(NpcSchedule.npc_id == npc_id)).all()
++        # A phase that names both the parent and the child keeps the child once.
++        kept = {(r.phase, child_id if r.location_id == parent_id else r.location_id): r.standing_goal_id for r in rows}
+         write_npc_schedule(
+             db, world_id=world_id, npc_id=npc_id, changed_by=changed_by,
+-            rows=[{
+-                "phase": r.phase,
+-                "location_id": child_id if r.location_id == parent_id else r.location_id,
+-                "standing_goal_id": r.standing_goal_id,
+-            } for r in rows],
++            rows=[{"phase": phase, "location_id": location_id, "standing_goal_id": goal_id}
++                  for (phase, location_id), goal_id in kept.items()],
+         )
+ 
+ 
+diff --git a/tooling/verify/checks/day_schema.py b/tooling/verify/checks/day_schema.py
+index 04a3f6d..0b28f06 100644
+--- a/tooling/verify/checks/day_schema.py
++++ b/tooling/verify/checks/day_schema.py
+@@ -12,8 +12,8 @@ DS1 -- static, by import. `World.active_pc_id` is nullable with one FK to
+    `models.DAY_RUN_FAILURE_CODES` equal C-01's tuples and, with
+    `DayRunFailure`, are in `models.__all__`;
+    `PASS_PLAY_STATUSES[-1] == "abandoned"`; `"day_run_failure"` is in
+-   `_DIRECT_WORLD_SCOPED_DELETES`; `EXPECTED_STATIC_SCHEMA_VERSION ==
+-   "v2.34"`; `scripts/migrate_v2_34_player_day.py` exists with
++   `_DIRECT_WORLD_SCOPED_DELETES`; `EXPECTED_STATIC_SCHEMA_VERSION` is
++   v2.34 or later; `scripts/migrate_v2_34_player_day.py` exists with
+    `_PREVIOUS_VERSION = "v2.33"` (read by `ast`).
+ DS2 -- fixture after `create_all`, raw INSERTs. A failure with stage `x` is
+    refused, one with code `x` refused, one with `("plan", "crashed")`
+@@ -178,7 +178,7 @@ def _ds1_constants() -> int:
+         fail(f"DS1 PASS_PLAY_STATUSES is {pipeline.PASS_PLAY_STATUSES!r}")
+     if "day_run_failure" not in worlds._DIRECT_WORLD_SCOPED_DELETES:
+         fail("DS1 day_run_failure is not in _DIRECT_WORLD_SCOPED_DELETES")
+-    if EXPECTED_STATIC_SCHEMA_VERSION != "v2.34":
++    if tuple(int(p) for p in EXPECTED_STATIC_SCHEMA_VERSION.lstrip("v").split(".")) < (2, 34):
+         fail(f"DS1 EXPECTED_STATIC_SCHEMA_VERSION is {EXPECTED_STATIC_SCHEMA_VERSION!r}")
+     if not MIGRATION.exists():
+         fail(f"DS1 {MIGRATION.name} is missing")
+diff --git a/tooling/verify/checks/npc_schedule.py b/tooling/verify/checks/npc_schedule.py
+index a4a8e56..8e2961d 100644
+--- a/tooling/verify/checks/npc_schedule.py
++++ b/tooling/verify/checks/npc_schedule.py
+@@ -17,7 +17,7 @@ R4 (unknown terminal, T-D2): both precedence tuples end with `"unknown"`;
+ the `"unknown"` lookup's body is a bare `return None`; `where_is` contains
+ no `raise` anywhere in its body.
+ R5 (table shape, S-I1): `NpcSchedule` declares
+-`idx_npc_schedule_npc_phase` (unique) and `idx_npc_schedule_location_phase`,
++`idx_npc_schedule_npc_phase_place` (unique) and `idx_npc_schedule_location_phase`,
+ and declares no `change_history` field.
+ R6 (write-site registration, single-write-site): `npc_schedule` is in
+ `[CANON_TABLES]`, exactly ONE `[ALLOWED_SITES]` line maps to it, and
+@@ -310,10 +310,10 @@ def check_table_shape() -> None:
+         fail(f"{_rel(SCHEDULE_FILE)}: NpcSchedule declares zero Index() entries")
+         return
+ 
+-    if "idx_npc_schedule_npc_phase" not in index_names:
+-        fail(f"{_rel(SCHEDULE_FILE)}: NpcSchedule missing idx_npc_schedule_npc_phase")
+-    elif not unique_flags.get("idx_npc_schedule_npc_phase"):
+-        fail(f"{_rel(SCHEDULE_FILE)}: idx_npc_schedule_npc_phase is not unique")
++    if "idx_npc_schedule_npc_phase_place" not in index_names:
++        fail(f"{_rel(SCHEDULE_FILE)}: NpcSchedule missing idx_npc_schedule_npc_phase_place")
++    elif not unique_flags.get("idx_npc_schedule_npc_phase_place"):
++        fail(f"{_rel(SCHEDULE_FILE)}: idx_npc_schedule_npc_phase_place is not unique")
+     if "idx_npc_schedule_location_phase" not in index_names:
+         fail(f"{_rel(SCHEDULE_FILE)}: NpcSchedule missing idx_npc_schedule_location_phase")
+ 
+diff --git a/tooling/verify/checks/schedule_places.py b/tooling/verify/checks/schedule_places.py
+new file mode 100644
+index 0000000..2a3f8e3
+--- /dev/null
++++ b/tooling/verify/checks/schedule_places.py
+@@ -0,0 +1,215 @@
++"""G1 check for TICKET-0137 (BRIEF-0137-A) -- at a moment of the day an NPC has one fixed place, or several where he may be found, and every reader of the schedule says so.
++
++SP1 -- the migration, on a v2.34 file made by the script's own reverse: a
++   v2.33 file is refused and keeps its index; the old index goes, the new
++   one comes, the rows stay, `schema_meta` reads v2.35; a second run changes
++   nothing.
++SP2 -- the writer. Several places in one phase are kept; the same place
++   twice, two occupations for one phase, and a zone are refused with the
++   rows as they were.
++SP3 -- the reads. One place: `location_id` and `places` name it. Several:
++   `location_id` is None, `places` holds them all, `who_is_at` finds him at
++   each and nowhere else, and he is not « unresolved ».
++SP4 -- the sheet. PUT then GET gives four phases, the places by name; the
++   location's panel marks `no_fixed_place`; `ScheduleEditor.svelte` saves
++   every place it loaded (`flatMap` over `places`).
++SP5 -- a place that becomes a zone: a phase naming both the parent and the
++   child keeps the child once.
++
++Fresh temp databases; no Ollama.
++"""
++from __future__ import annotations
++
++import os
++import pathlib
++import sqlite3
++import subprocess
++import sys
++import tempfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++TMP = pathlib.Path(tempfile.mkdtemp())
++DB = TMP / "check.db"
++os.environ["WORLD_ENGINE_DATABASE_URL"] = f"sqlite:///{DB}"
++os.environ["WORLD_ENGINE_ENV"] = "test"
++sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
++MIGRATION = ROOT / "scripts" / "migrate_v2_35_schedule_places.py"
++EDITOR = ROOT / "frontend" / "src" / "creation" / "ScheduleEditor.svelte"
++OLD, NEW = "idx_npc_schedule_npc_phase", "idx_npc_schedule_npc_phase_place"
++
++FAILURES: list[str] = []
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++def fixture(db) -> dict:
++    from world_engine.cockpit import crud
++    from world_engine.models import SchemaMeta, World
++
++    world = World(name="Aestia", is_active=True)
++    db.add(world)
++    db.add(SchemaMeta(id=1, static_version="v2.35"))
++    db.commit()
++    ids = {"world": world.id}
++
++    def make(key, kind, name, **extension):
++        ids[key] = crud._create_entity_core(
++            crud.EntityWriteBody(entity={"type": kind, "name": name}, extension=extension), db).id
++        db.commit()
++
++    for key, name in (("room", "Chambre"), ("yard", "Cour"), ("hall", "Réfectoire")):
++        make(key, "location", name)
++    make("zone", "location", "Aile")
++    make("inside", "location", "Couloir", parent_location_id=ids["zone"])
++    make("chapin", "character", "Chapin", character_type="npc")
++    for key, text in (("feed", "Donne la moulée"), ("sweep", "Balaie")):
++        ids[key] = crud.create_goal(ids["chapin"], crud.GoalWriteBody(description=text, horizon="long", kind="standing"), db)["id"]
++    return ids
++
++
++def write(db, ids, *rows) -> None:
++    from world_engine.writes import write_npc_schedule
++
++    write_npc_schedule(db, world_id=ids["world"], npc_id=ids["chapin"], changed_by="x", rows=[
++        {"phase": phase, "location_id": ids[place], "standing_goal_id": ids.get(goal)} for phase, place, goal in rows])
++    db.commit()
++
++
++def rows_of(db) -> list:
++    from sqlalchemy import text
++
++    return sorted(tuple(r) for r in db.execute(text("SELECT phase, location_id, standing_goal_id FROM npc_schedule")))
++
++
++def rule_sp2(db, ids) -> None:
++    write(db, ids, ("matin", "room", "feed"), ("matin", "yard", "feed"), ("soir", "hall", None))
++    held = rows_of(db)
++    if len(held) != 3:
++        fail(f"SP2: {held} kept of three rows")
++    for label, bad in (("the same place twice", [("matin", "room", None), ("matin", "room", None)]),
++                       ("two occupations", [("matin", "room", "feed"), ("matin", "yard", "sweep")]),
++                       ("a zone", [("matin", "room", None), ("matin", "zone", None)])):
++        try:
++            write(db, ids, *bad)
++            fail(f"SP2: {label} was written")
++        except ValueError:
++            db.rollback()
++    if rows_of(db) != held:
++        fail("SP2: a refusal changed the rows")
++
++
++def rule_sp3(db, ids) -> None:
++    from world_engine.schedule_reads import unresolved_npcs, where_is, who_is_at
++
++    several = where_is(ids["chapin"], "matin", db, is_present=False)
++    if several.location_id is not None or set(several.places) != {ids["room"], ids["yard"]} or \
++            (several.source, several.standing_goal_id) != ("schedule", ids["feed"]):
++        fail(f"SP3: several places resolve to {several}")
++    one = where_is(ids["chapin"], "soir", db, is_present=False)
++    if (one.location_id, one.places) != (ids["hall"], (ids["hall"],)):
++        fail(f"SP3: one place resolves to {one}")
++    found = {p for p in ("room", "yard", "hall") if ids["chapin"] in who_is_at(ids[p], "matin", db, is_present=False)}
++    if found != {"room", "yard"}:
++        fail(f"SP3: in the morning he is found at {sorted(found)}")
++    if unresolved_npcs("matin", db, is_present=False) or unresolved_npcs("nuit", db, is_present=False) != [ids["chapin"]]:
++        fail("SP3: « unresolved » is wrong")
++
++
++def rule_sp4(ids) -> None:
++    from fastapi.testclient import TestClient
++
++    from world_engine.cockpit.app import app
++
++    client = TestClient(app, base_url="http://127.0.0.1")
++    path = f"/api/entities/{ids['chapin']}/schedule"
++    body = {"rows": [{"phase": "nuit", "location_id": ids[p], "standing_goal_id": ids["sweep"]} for p in ("yard", "room")]}
++    put = client.put(path, json=body)
++    got = client.get(path).json()
++    want = [["matin", [], None], ["apres-midi", [], None], ["soir", [], None], ["nuit", ["Chambre", "Cour"], "Balaie"]]
++    if put.status_code != 200 or [[r["phase"], [p["location_name"] for p in r["places"]], r["standing_goal_description"]]
++                                  for r in got] != want:
++        fail(f"SP4: PUT {put.status_code} {put.text[:200]}, the sheet reads {got}")
++    panel = client.get(f"/api/locations/{ids['yard']}/schedule").json()["phases"][3]["npcs"]
++    if [(n["name"], n["no_fixed_place"]) for n in panel] != [("Chapin", True)]:
++        fail(f"SP4: the place's panel reads {panel}")
++    source = EDITOR.read_text(encoding="utf-8") if EDITOR.is_file() else ""
++    if "flatMap((phase) => [...new Set(draft[phase].places)]" not in source or "row.places.map(" not in source:
++        fail("SP4: ScheduleEditor.svelte does not load and save every place")
++
++
++def rule_sp5(db, ids) -> None:
++    from world_engine.writes.zone_promotion import _retarget_schedules
++
++    write(db, ids, ("matin", "room", "feed"), ("matin", "yard", "feed"), ("soir", "room", None))
++    _retarget_schedules(db, ids["world"], {"schedules": [{"npc_id": ids["chapin"]}]}, ids["room"], ids["yard"], "x")
++    db.commit()
++    if rows_of(db) != sorted([("matin", ids["yard"], ids["feed"]), ("soir", ids["yard"], None)]):
++        fail(f"SP5: after the promotion the rows are {rows_of(db)}")
++
++
++def _run() -> subprocess.CompletedProcess:
++    return subprocess.run([sys.executable, str(MIGRATION)], capture_output=True, text=True, encoding="utf-8",
++                          env={**os.environ, "PYTHONIOENCODING": "utf-8"})
++
++
++def _state() -> tuple:
++    con = sqlite3.connect(DB)
++    out = ({r[1]: r[2] for r in con.execute("PRAGMA index_list(npc_schedule)") if r[1] in (OLD, NEW)},
++           con.execute("SELECT * FROM npc_schedule ORDER BY id").fetchall(),
++           con.execute("SELECT static_version FROM schema_meta").fetchone()[0])
++    con.close()
++    return out
++
++
++def rule_sp1(engine) -> None:
++    engine.dispose()
++    con = sqlite3.connect(DB)
++    con.execute(f"DROP INDEX {NEW}")
++    con.execute(f"CREATE UNIQUE INDEX {OLD} ON npc_schedule (npc_id, phase)")
++    con.execute("UPDATE schema_meta SET static_version = 'v2.33'")
++    con.commit()
++    con.close()
++    _, rows, _ = before = _state()
++    if not rows:
++        fail("SP1: no schedule row to migrate")
++    if _run().returncode == 0 or _state() != before:
++        fail("SP1: a v2.33 file was not refused")
++    con = sqlite3.connect(DB)
++    con.execute("UPDATE schema_meta SET static_version = 'v2.34'")
++    con.commit()
++    con.close()
++    for turn in ("first", "second"):
++        done = _run()
++        if done.returncode != 0 or _state() != ({NEW: 1}, rows, "v2.35"):
++            fail(f"SP1: the {turn} run exits {done.returncode}, leaves {_state()[0]}, {_state()[2]}: {done.stderr[-300:]}")
++
++
++def main() -> None:
++    try:
++        from sqlmodel import Session, SQLModel
++
++        import world_engine.models  # noqa: F401
++        from world_engine.db import engine
++
++        SQLModel.metadata.create_all(engine)
++        with Session(engine) as db:
++            ids = fixture(db)
++            rule_sp2(db, ids)
++            rule_sp3(db, ids)
++        rule_sp4(ids)
++        with Session(engine) as db:
++            rule_sp5(db, ids)
++        rule_sp1(engine)
++    except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++        fail(f"crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        sys.exit(1)
++    print("PASS: schedule_places -- SP1-SP5: one fixed place or several, migrated, written, read, shown and promoted")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/world-engine-schema-changelog.md b/world-engine-schema-changelog.md
+index 449efa8..72ea1bd 100644
+--- a/world-engine-schema-changelog.md
++++ b/world-engine-schema-changelog.md
+@@ -13,6 +13,11 @@ boot guard checks against the stored `schema_meta` row.
+ 
+ ## CHANGELOG
+ 
++- **v2.35** — TICKET-0137, BRIEF-0137-A: an NPC may have no fixed place at
++  a moment of the day. `npc_schedule` holds one row per NPC, phase and
++  place: the unique index `idx_npc_schedule_npc_phase` (npc_id, phase)
++  gives way to `idx_npc_schedule_npc_phase_place` (npc_id, phase,
++  location_id). `migrate_v2_35_schedule_places.py` changes no row.
+ - **v2.34** — TICKET-0128, BRIEF-0128-A: several player characters and
+   the player's days. `world` gains `active_pc_id` (FK `character`, ON
+   DELETE SET NULL); `pass_play` gains `quest_id` (FK `quest`),
+diff --git a/world-engine-schema.md b/world-engine-schema.md
+index e0e7bee..0322b6d 100644
+--- a/world-engine-schema.md
++++ b/world-engine-schema.md
+@@ -1,6 +1,6 @@
+ # WORLD ENGINE — Database Schema
+ 
+-Current schema version: v2.34
++Current schema version: v2.35
+ Append-only history: world-engine-schema-changelog.md (repo root)
+ 
+ -----
+@@ -802,7 +802,9 @@ BRIEF-0074-a). Curated config, same family as `location_type_catalog` /
+ `world_law`: no `change_history`, written ONLY via
+ `writes.write_npc_schedule` (full-replace per NPC). Sparse by decision
+ (B1) — absence of a row is legal; `schedule_reads.py::where_is` supplies
+-the fallback. `standing_goal_id`, when set, must reference an `npc_goal`
++the fallback. One row for a phase is a fixed place; several are a phase
++without one: the NPC may be found at any of them (v2.35, TICKET-0137), and
++they share one `standing_goal_id` (writer-enforced). `standing_goal_id`, when set, must reference an `npc_goal`
+ row belonging to the same `npc_id` with `kind='standing'` (writer-enforced,
+ not a DB constraint — SQLite CHECK cannot cross-reference another table's
+ row).
+@@ -818,13 +820,13 @@ CREATE TABLE npc_schedule (
+   created_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
+   updated_at        DATETIME DEFAULT CURRENT_TIMESTAMP
+ );
+-CREATE UNIQUE INDEX idx_npc_schedule_npc_phase ON npc_schedule(npc_id, phase);
++CREATE UNIQUE INDEX idx_npc_schedule_npc_phase_place ON npc_schedule(npc_id, phase, location_id);
+ CREATE INDEX idx_npc_schedule_location_phase ON npc_schedule(location_id, phase);
+ ```
+ -- NOTE: no calendrical axis in v1 (A1a) — `phase` is a pure day-cycle,
+---       never widened to `(npc_id, phase, day_kind)` if a calendar lands
++--       never widened with `day_kind` if a calendar lands
+ --       later (SQLite treats NULLs as DISTINCT inside a UNIQUE index, so
+---       that widening would silently lose the one-row-per-NPC-per-phase
++--       that widening would silently lose the one-row-per-NPC-phase-place
+ --       guarantee). The correct future path is the `faction_membership`
+ --       partial-unique idiom: one partial UNIQUE `WHERE day_kind IS NULL`,
+ --       one `WHERE day_kind IS NOT NULL`.

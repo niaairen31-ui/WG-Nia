@@ -1,0 +1,648 @@
+diff --git a/.claude/rules/day-chain.md b/.claude/rules/day-chain.md
+index e74045c..b0be144 100644
+--- a/.claude/rules/day-chain.md
++++ b/.claude/rules/day-chain.md
+@@ -44,3 +44,9 @@ sandbox, a resolved day's proposals apply themselves.
+   (`day_runner.no_day_running`), refuses when another day or the schema
+   moved since, and never touches the desk journal's file.
+   -- enforced by `day_snapshot.py`, `desk_replay.py`
++- **INV-77** The day's narrator hears of an NPC's life only through his
++  schedule: `day_habits.with_habits` names the public, living NPCs usually
++  where the day happens, with their `standing` occupation, never a
++  volition; `schedule_text.py` alone turns that goal into words. In a day
++  the schedule comes before the place an NPC was last seen at.
++  -- enforced by `day_habits.py`
+diff --git a/src/world_engine/cockpit/routes/day.py b/src/world_engine/cockpit/routes/day.py
+index c777997..d4a3739 100644
+--- a/src/world_engine/cockpit/routes/day.py
++++ b/src/world_engine/cockpit/routes/day.py
+@@ -34,6 +34,7 @@ from sqlmodel import Session, select
+ 
+ from ... import day_plan_select, day_plans, day_rewrite, quest_reads
+ from ...day_appearance import with_appearances
++from ...day_habits import with_habits
+ from ...day_choice import choose
+ from ...day_concordance import AmbiguousMention, ConcordanceResult, concord, emit_germs
+ from ...day_directives import DayDirectives
+@@ -856,7 +857,8 @@ def resolve_day(batch_id: str, db: Session, directives: Optional[DayDirectives]
+     outcomes = resolve_steps(agenda, character, db, veto_retained=veto_retained, directives=directives)
+ 
+     concordance_result = _read_day_rewrite_concordance(pass_play, world_id, db)
+-    fact_sheet = with_appearances(db, freeze_facts(outcomes, concordance_result, batch, character, db), character.id)
++    fact_sheet = with_appearances(
++        db, with_habits(db, freeze_facts(outcomes, concordance_result, batch, character, db), character), character.id)
+ 
+     if not outcomes:
+         # BRIEF-0078-b: a step whose own requirements are unmet no longer
+diff --git a/src/world_engine/context.py b/src/world_engine/context.py
+index 7511155..0367555 100644
+--- a/src/world_engine/context.py
++++ b/src/world_engine/context.py
+@@ -27,6 +27,8 @@ not here.
+ 
+ from __future__ import annotations
+ 
++from typing import Optional
++
+ from sqlmodel import Session, select
+ 
+ from .models import (
+@@ -52,7 +54,7 @@ from .facet_reads import facts_of, joined, known_fact_texts, known_facts_of
+ from .facets import FACETS
+ from .knowledge_resolve import resolve_default_rows
+ from .prose_render import knowledge_texts
+-from .schedule_reads import where_is
++from .schedule_reads import schedule_rows, where_is
+ from .context_describe import (
+     _mj_context_co_presents,
+     _npc_context_company,
+@@ -307,9 +309,24 @@ def _standing_is_concordant(npc_id: str, location_id: str, session: Session) ->
+     return location_id in resolution.places
+ 
+ 
++def _standing_goal(npc_id: str, session: Session) -> Optional[NpcGoal]:
++    """The occupation his schedule names for the current phase, else the most
++    recent active one: with one occupation per moment of the day (TICKET-0137),
++    the most recent may belong to another moment."""
++    goals = session.exec(
++        select(NpcGoal)
++        .where(NpcGoal.npc_id == npc_id, NpcGoal.status == "active", NpcGoal.kind == "standing")
++        .order_by(NpcGoal.created_at.desc())
++    ).all()
++    world = session.exec(select(World).where(World.is_active == True)).first()  # noqa: E712
++    rows = schedule_rows(session, npc_id, world.current_phase) if world is not None else []
++    named = rows[0].standing_goal_id if rows else None
++    return next((g for g in goals if g.id == named), goals[0] if goals else None)
++
++
+ def _npc_context_standing(npc_id: str, location_id: str, session: Session) -> str:
+-    """----- 1c. Standing occupation (TICKET-0073, G2/M1) — the single most
+-    recent active standing goal, rendered as a REASON FOR PRESENCE rather
++    """----- 1c. Standing occupation (TICKET-0073, G2/M1) — the active standing
++    goal of the moment (`_standing_goal`), rendered as a REASON FOR PRESENCE rather
+     than a current action, but only when `_standing_is_concordant` (L1,
+     TICKET-0074) holds: the schedule's answer for the current phase must
+     agree with where the scene actually is. An NPC with a standing goal and
+@@ -320,12 +337,7 @@ def _npc_context_standing(npc_id: str, location_id: str, session: Session) -> st
+     "what you are doing right now" framing would be re-asserted verbatim at
+     turn 14 and loop against the conversation the model already has. The
+     scene owns the gesture; this owns the reason."""
+-    standing_goal = session.exec(
+-        select(NpcGoal)
+-        .where(NpcGoal.npc_id == npc_id, NpcGoal.status == "active", NpcGoal.kind == "standing")
+-        .order_by(NpcGoal.created_at.desc())
+-        .limit(1)
+-    ).first()
++    standing_goal = _standing_goal(npc_id, session)
+     if standing_goal is None:
+         return ""
+     if not _standing_is_concordant(npc_id, location_id, session):
+diff --git a/src/world_engine/day_appearance.py b/src/world_engine/day_appearance.py
+index f1f6e8b..c3b3f20 100644
+--- a/src/world_engine/day_appearance.py
++++ b/src/world_engine/day_appearance.py
+@@ -16,7 +16,8 @@ MAX_APPEARANCE_CHARS = 400
+ 
+ def with_appearances(db: Session, fact_sheet: FactSheet, character_id: str) -> FactSheet:
+     people = [(character_id, fact_sheet.character_name)]
+-    people += [(ref.entity_id, ref.name) for ref in fact_sheet.npcs if ref.entity_id != character_id]
++    named = dict.fromkeys([*fact_sheet.npcs, *(ref for ref, _text in fact_sheet.habits)])
++    people += [(ref.entity_id, ref.name) for ref in named if ref.entity_id != character_id]
+     seen: list[tuple[str, str]] = []
+     names: set[str] = set()
+     for entity_id, name in people:
+diff --git a/src/world_engine/day_concordance.py b/src/world_engine/day_concordance.py
+index 0de8c32..42360bb 100644
+--- a/src/world_engine/day_concordance.py
++++ b/src/world_engine/day_concordance.py
+@@ -30,7 +30,9 @@ one-tuple/one-dict idiom as `schedule_reads.PRESENT_PRECEDENCE`/
+    NPCs reachable from the character's current location (E2c — a `WHERE`
+    clause, never an instruction).
+ 5. `presence` — persons only, inferred only: `who_is_at` on a place mention
+-   already matched within the same call, swept across all four phases.
++   already matched within the same call, swept across all four phases. The
++   day's moments are read as still to come (`is_present=False`): an NPC's
++   schedule wins over the place he was last seen at (TICKET-0137, C1).
+ 
+ C2-partition (`Mention.kind` is already disjoint on this): two or more
+ equally good candidates on a NAMED mention is `ambiguous`, never resolved by
+@@ -249,7 +251,7 @@ def _rung_presence(mention: Mention, ctx: _ConcordContext, db: Session) -> Optio
+     found: set[str] = set()
+     for location_id in ctx.place_candidate_ids:
+         for phase in SCHEDULE_PHASES:
+-            found.update(who_is_at(location_id, phase, db, is_present=True, world_id=ctx.world_id))
++            found.update(who_is_at(location_id, phase, db, is_present=False, world_id=ctx.world_id))
+     return list(found) or None
+ 
+ 
+@@ -288,7 +290,7 @@ def _cast_presence(candidates: list[str], ctx: _ConcordContext, character: Chara
+     present: set[str] = set()
+     for location_id in ctx.place_candidate_ids:
+         for phase in SCHEDULE_PHASES:
+-            present.update(who_is_at(location_id, phase, db, is_present=True, world_id=ctx.world_id))
++            present.update(who_is_at(location_id, phase, db, is_present=False, world_id=ctx.world_id))
+     return [cid for cid in candidates if cid in present]
+ 
+ 
+diff --git a/src/world_engine/day_habits.py b/src/world_engine/day_habits.py
+new file mode 100644
+index 0000000..e51f183
+--- /dev/null
++++ b/src/world_engine/day_habits.py
+@@ -0,0 +1,48 @@
++"""Who is usually found where the day happens, when, and doing what: the narrator may then bring them in (TICKET-0137, C1).
++
++The places are the one the character stands in, then those the day names.
++Read from the schedules at resolution, so a schedule corrected at the desk
++shows as soon as the day is replayed. A non-public NPC never appears
++(INV-02), nor anyone's volition: only the occupation of his schedule.
++"""
++
++from __future__ import annotations
++
++import dataclasses
++
++from sqlmodel import Session
++
++from .day_narration_guard import extract_names
++from .day_resolve import FactSheet, NamedRef
++from .models import Character, Entity
++from .schedule_reads import schedules_at
++from .schedule_text import occupation_text, when_fr
++
++MAX_HABIT_PEOPLE = 8
++
++
++def with_habits(db: Session, fact_sheet: FactSheet, character: Character) -> FactSheet:
++    """`fact_sheet` with `habits`, its people and places made nameable; the
++    same object when nobody is usually there."""
++    places = [character.current_location_id, *(ref.entity_id for ref in fact_sheet.locations)]
++    said: dict[str, dict[tuple[str, str], list[str]]] = {}
++    for place_id in dict.fromkeys(p for p in places if p):
++        for row in schedules_at(db, fact_sheet.world_id, place_id):
++            if row.npc_id not in said and len(said) == MAX_HABIT_PEOPLE:
++                continue
++            doing = occupation_text(db, row.standing_goal_id) or ""
++            said.setdefault(row.npc_id, {}).setdefault((place_id, doing), []).append(row.phase)
++    if not said:
++        return fact_sheet
++    habits, names = [], set()
++    for npc_id, slots in said.items():
++        person = db.get(Entity, npc_id).name
++        names.add(person)
++        lines = []
++        for (place_id, doing), phases in slots.items():
++            place = db.get(Entity, place_id).name
++            names |= {place} | extract_names(doing)
++            lines.append(f"{when_fr(phases)}, « {place} »" + (f" : {doing}" if doing else ""))
++        habits.append((NamedRef(npc_id, person), " ; ".join(lines)))
++    return dataclasses.replace(fact_sheet, habits=tuple(habits),
++                               authorised_names=fact_sheet.authorised_names | names)
+diff --git a/src/world_engine/day_narration.py b/src/world_engine/day_narration.py
+index 197b9e9..af01876 100644
+--- a/src/world_engine/day_narration.py
++++ b/src/world_engine/day_narration.py
+@@ -112,6 +112,11 @@ def _render_fact_sheet(fact_sheet: FactSheet) -> str:
+         lines.append("Personnes nommables : " + ", ".join(r.name for r in fact_sheet.npcs) + ".")
+     if fact_sheet.locations:
+         lines.append("Lieux nommables : " + ", ".join(r.name for r in fact_sheet.locations) + ".")
++    if fact_sheet.habits:
++        lines.append("Présences habituelles — ces personnes sont d'ordinaire là. Fais paraître l'une d'elles, par son "
++                     "nom, quand une étape se passe au bon moment et au bon endroit, ou quand quelqu'un fait "
++                     "justement ce qui est son occupation ; sinon n'en parle pas :")
++        lines += [f"- {ref.name} — {text}" for ref, text in fact_sheet.habits]
+     if fact_sheet.appearances:
+         lines.append("Apparence connue — si tu décris l'une de ces personnes, reste fidèle à ces mots ; "
+                      "sinon n'en parle pas :")
+diff --git a/src/world_engine/day_narration_guard.py b/src/world_engine/day_narration_guard.py
+index 41e817a..8164356 100644
+--- a/src/world_engine/day_narration_guard.py
++++ b/src/world_engine/day_narration_guard.py
+@@ -96,8 +96,18 @@ _FUNCTION_WORD_STOPWORDS = frozenset({
+     "mal", "vite", "lentement", "doucement", "voici", "voilà",
+     "quoi", "que", "qui", "dont", "où", "comment", "pourquoi", "combien",
+     "certes", "d'abord", "d'ailleurs", "lors", "cela", "ceci", "celui",
+-    "celle", "ceux", "celles",
++    "celle", "ceux", "celles", "lui", "eux", "chacun", "chacune", "certains", "certaines",
+ })
++_DEICTIC_SUFFIXES = ("-ci", "-là")
++
++
++def _is_function_word(word: str) -> bool:
++    """A known function word, « Celle-ci » and « Ceux-là » included
++    (TICKET-0137: a demonstrative was reported as an invented name)."""
++    folded = word.casefold()
++    for suffix in _DEICTIC_SUFFIXES:
++        folded = folded.removesuffix(suffix)
++    return folded in _FUNCTION_WORD_STOPWORDS
+ 
+ 
+ @dataclass(frozen=True)
+@@ -137,9 +147,9 @@ def _strip_stopword_edges(run: list[str]) -> list[str]:
+     interior words are never touched. May return an empty list."""
+     start = 0
+     end = len(run)
+-    while start < end and run[start].casefold() in _FUNCTION_WORD_STOPWORDS:
++    while start < end and _is_function_word(run[start]):
+         start += 1
+-    while end > start and run[end - 1].casefold() in _FUNCTION_WORD_STOPWORDS:
++    while end > start and _is_function_word(run[end - 1]):
+         end -= 1
+     return run[start:end]
+ 
+diff --git a/src/world_engine/day_resolve.py b/src/world_engine/day_resolve.py
+index 3bfcf7a..bf20861 100644
+--- a/src/world_engine/day_resolve.py
++++ b/src/world_engine/day_resolve.py
+@@ -162,6 +162,9 @@ class FactSheet:
+     # TICKET-0133 (I1): what the day's character sees of himself and of each
+     # named person -- (name, text) -- added by `day_appearance`.
+     appearances: tuple[tuple[str, str], ...] = ()
++    # TICKET-0137 (C1): who is usually where the day happens -- (person,
++    # when, where and doing what) -- added by `day_habits`.
++    habits: tuple[tuple[NamedRef, str], ...] = ()
+ 
+ 
+ @dataclass
+@@ -587,4 +590,5 @@ def fact_sheet_dict(fact_sheet: FactSheet) -> dict:
+         "role_hints": list(fact_sheet.role_hints),
+         "authorised_names": sorted(fact_sheet.authorised_names),
+         "appearances": [{"name": name, "text": text} for name, text in fact_sheet.appearances],
++        "habits": [{"id": ref.entity_id, "name": ref.name, "text": text} for ref, text in fact_sheet.habits],
+     }
+diff --git a/src/world_engine/desk_day.py b/src/world_engine/desk_day.py
+index f4ab64c..fa7962c 100644
+--- a/src/world_engine/desk_day.py
++++ b/src/world_engine/desk_day.py
+@@ -85,7 +85,7 @@ def desk_day(db: Session, jdb: Session, pass_play: PassPlay) -> DeskDay:
+     batch = db.get(Batch, pass_play.batch_id)
+     character = db.get(Character, pass_play.character_id)
+     sheet = (read_latest_resolution(pass_play) or {}).get("fact_sheet") or {}
+-    refs = [r["id"] for key in ("npcs", "locations") for r in sheet.get(key, [])]
++    refs = [r["id"] for key in ("npcs", "habits", "locations") for r in sheet.get(key, [])]
+     current = corrected_passages(jdb, batch.id, passages(batch.final_result))
+     return DeskDay(
+         world_id=character.world_id, world_name=db.get(World, character.world_id).name,
+diff --git a/src/world_engine/schedule_reads.py b/src/world_engine/schedule_reads.py
+index 6624686..2bd4e3e 100644
+--- a/src/world_engine/schedule_reads.py
++++ b/src/world_engine/schedule_reads.py
+@@ -13,7 +13,7 @@ from typing import Callable, Optional
+ 
+ from sqlmodel import Session, select
+ 
+-from .models import Character, Entity, Gathering, GatheringMember, NpcSchedule, World
++from .models import SCHEDULE_PHASES, Character, Entity, Gathering, GatheringMember, NpcSchedule, World
+ 
+ # C1 -- time-relative precedence. TWO branches, ONE accessor. The present
+ # is a set of FACTS (a roster, a stored location); a future phase is a set
+@@ -82,6 +82,23 @@ def schedule_rows(db: Session, npc_id: str, phase: str) -> list[NpcSchedule]:
+     ).all())
+ 
+ 
++def schedules_at(db: Session, world_id: str, location_id: str) -> list[NpcSchedule]:
++    """Every schedule row naming this place, of the world's alive, active and
++    public NPCs, by name then moment of the day."""
++    rows = db.exec(
++        select(NpcSchedule, Entity.name)
++        .join(Entity, Entity.id == NpcSchedule.npc_id)
++        .join(Character, Character.id == NpcSchedule.npc_id)
++        .where(
++            NpcSchedule.world_id == world_id, NpcSchedule.location_id == location_id,
++            Entity.status == "active", Entity.is_public == True,  # noqa: E712
++            Character.character_type == "npc", Character.vital_status == "alive",
++        )
++    ).all()
++    ordered = sorted(rows, key=lambda r: (r[1].casefold(), r[0].npc_id, SCHEDULE_PHASES.index(r[0].phase)))
++    return [row for row, _name in ordered]
++
++
+ def _lookup_gathering(npc_id: str, phase: str, db: Session) -> _LookupResult:
+     row = db.exec(
+         select(Gathering)
+diff --git a/src/world_engine/schedule_text.py b/src/world_engine/schedule_text.py
+new file mode 100644
+index 0000000..fdd11fc
+--- /dev/null
++++ b/src/world_engine/schedule_text.py
+@@ -0,0 +1,65 @@
++"""What an NPC's schedule says in words: a moment of the day, where he is then, and what he usually does there (TICKET-0137).
++
++Reads only. The one module that turns `npc_schedule.standing_goal_id` into
++its text for the day's narrator (`day_habits`) and for the desk's proposals:
++a STANDING goal, the occupation anyone may see, never a volition.
++"""
++
++from __future__ import annotations
++
++from typing import Iterable, Optional
++
++from sqlmodel import Session, select
++
++from .models import SCHEDULE_PHASES, Entity, NpcGoal
++from .schedule_reads import schedule_rows
++
++PHASE_LABELS_FR: dict[str, str] = {"matin": "matin", "apres-midi": "après-midi", "soir": "soir", "nuit": "nuit"}
++WHEN_FR: dict[str, str] = {"matin": "le matin", "apres-midi": "l'après-midi", "soir": "le soir", "nuit": "la nuit"}
++ALL_DAY_FR = "à toute heure"
++NOTHING_FR = "rien de prévu"
++
++
++def when_fr(phases: Iterable[str]) -> str:
++    """« le matin et le soir »; every moment is « à toute heure »."""
++    named = [WHEN_FR[p] for p in SCHEDULE_PHASES if p in set(phases)]
++    if len(named) == len(SCHEDULE_PHASES):
++        return ALL_DAY_FR
++    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " et " + named[-1]
++
++
++def occupation_text(db: Session, goal_id: Optional[str]) -> Optional[str]:
++    """The occupation's words, None without one or once it is closed."""
++    goal = db.get(NpcGoal, goal_id) if goal_id else None
++    if goal is None or goal.kind != "standing" or goal.status != "active":
++        return None
++    return " ".join(goal.description.split())
++
++
++def occupation_id(db: Session, npc_id: str, words: str) -> Optional[str]:
++    """The NPC's active occupation already saying exactly this, or None."""
++    wanted = " ".join(words.split()).casefold()
++    goals = db.exec(select(NpcGoal).where(
++        NpcGoal.npc_id == npc_id, NpcGoal.kind == "standing", NpcGoal.status == "active")
++        .order_by(NpcGoal.created_at, NpcGoal.id)).all()
++    return next((g.id for g in goals if " ".join(g.description.split()).casefold() == wanted), None)
++
++
++def slot_words(place_names: list[str], occupation: Optional[str]) -> str:
++    """One moment: its place, or « sans lieu fixe (…) », then the occupation."""
++    if not place_names:
++        return NOTHING_FR
++    names = sorted(place_names, key=str.casefold)
++    where = names[0] if len(names) == 1 else f"sans lieu fixe ({', '.join(names)})"
++    return f"{where} — {occupation}" if occupation else where
++
++
++def slots_text(db: Session, npc_id: str, phases: Iterable[str]) -> str:
++    """The NPC's present schedule for these moments, one line each."""
++    lines = []
++    for phase in (p for p in SCHEDULE_PHASES if p in set(phases)):
++        rows = schedule_rows(db, npc_id, phase)
++        names = [db.get(Entity, r.location_id).name for r in rows]
++        words = slot_words(names, occupation_text(db, rows[0].standing_goal_id) if rows else None)
++        lines.append(f"{PHASE_LABELS_FR[phase].capitalize()} : {words}")
++    return "\n".join(lines)
+diff --git a/tooling/verify/checks/day_habits.py b/tooling/verify/checks/day_habits.py
+new file mode 100644
+index 0000000..7a3350b
+--- /dev/null
++++ b/tooling/verify/checks/day_habits.py
+@@ -0,0 +1,230 @@
++"""G1 check for TICKET-0137 (BRIEF-0137-B) -- a day reads the schedules: the narrator is told who is usually where it happens, and an NPC is looked for where his schedule puts him (C1).
++
++DH1 -- `with_habits`: at the character's place and at a named one, each NPC
++   once, his moments merged when place and occupation are the same, the
++   occupation in words; an NPC without a fixed place shows at the day's
++   place only; a non-public, a dead and a closed-occupation case give no
++   line, no line and a line without occupation; no volition ever shows. With
++   nobody the sheet comes back the same object. `MAX_HABIT_PEOPLE` holds.
++DH2 -- the judge: a usual person's name and his place are authorised, and the
++   same prose is rejected on the sheet without habits.
++DH3 -- the narrator's message holds one line per person, and no « Présences
++   habituelles » without any; `fact_sheet_dict` carries the ids; the outfit
++   of a usual person reaches the narrator once, though he is also named.
++DH4 -- wired (AST): `resolve_day` nests `with_habits(freeze_facts(...))` in
++   `with_appearances`, once.
++DH5 -- the presence rung: an NPC last seen elsewhere is found at the place
++   his schedule names, and no longer there where he was last seen when his
++   whole day is scheduled.
++DH6 -- in Play, the occupation told to an NPC is the one his schedule names
++   for the current phase, not the most recent.
++DH7 -- `extract_names`: « Celle-ci », « Celui-là », « Lui » are no names;
++   « Jean-Luc » and « Celle-ci Chapin »'s « Chapin » still are.
++
++Fresh temp database; no Ollama.
++"""
++from __future__ import annotations
++
++import ast
++import os
++import pathlib
++import sys
++import tempfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++DAY = ROOT / "src" / "world_engine" / "cockpit" / "routes" / "day.py"
++os.environ["WORLD_ENGINE_DATABASE_URL"] = f"sqlite:///{pathlib.Path(tempfile.mkdtemp()) / 'check.db'}"
++os.environ["WORLD_ENGINE_ENV"] = "test"
++sys.path.insert(0, str(ROOT / "src"))
++
++FAILURES: list[str] = []
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++def fixture(db) -> dict:
++    from world_engine.cockpit import crud
++    from world_engine.models import World
++
++    world = World(name="Alpha", is_active=True)
++    db.add(world)
++    db.commit()
++    ids = {"world": world.id}
++
++    def make(key, kind, name, public=True, **extension):
++        ids[key] = crud._create_entity_core(crud.EntityWriteBody(
++            entity={"type": kind, "name": name, "is_public": public}, extension=extension), db).id
++        db.commit()
++
++    for key, name in (("room", "Chambre"), ("yard", "Cour"), ("hall", "Tour")):
++        make(key, "location", name)
++    make("loren", "character", "Loren", character_type="player", current_location_id=ids["room"])
++    npc = {"character_type": "npc", "current_location_id": ids["hall"]}
++    make("chapin", "character", "Chapin", **npc)
++    make("bel", "character", "Bel", **npc)
++    make("spy", "character", "Ombre", public=False, **npc)
++    make("dead", "character", "Feu", **npc)
++    make("idle", "character", "Zoé", **npc)
++    return ids
++
++
++def goal(db, ids, who: str, words: str, kind="standing") -> str:
++    from world_engine.cockpit import crud
++
++    return crud.create_goal(ids[who], crud.GoalWriteBody(description=words, horizon="long", kind=kind), db)["id"]
++
++
++def schedule(db, ids, who: str, *rows) -> None:
++    from world_engine.writes import write_npc_schedule
++
++    write_npc_schedule(db, world_id=ids["world"], npc_id=ids[who], changed_by="x", rows=[
++        {"phase": p, "location_id": ids[place], "standing_goal_id": g} for p, place, g in rows])
++    db.commit()
++
++
++def _sheet(ids, *locations, npcs=()):
++    from world_engine.day_resolve import FactSheet, NamedRef, StepFact
++
++    return FactSheet(ids["world"], 1, "Loren", (StepFact("o", "success", None, None, None),),
++                     tuple(NamedRef(ids[k], n) for k, n in npcs), tuple(NamedRef(ids[k], n) for k, n in locations), (),
++                     authorised_names=frozenset({"Loren"}))
++
++
++def rules_sheet(db, ids) -> None:
++    from world_engine.day_appearance import with_appearances
++    from world_engine.day_habits import MAX_HABIT_PEOPLE, with_habits
++    from world_engine.day_narration import _render_fact_sheet
++    from world_engine.day_narration_guard import judge_narration
++    from world_engine.day_resolve import fact_sheet_dict
++    from world_engine.models import Character, NpcGoal
++    from world_engine.writes import add_entity_fact, write_npc_goal_status
++
++    loren = db.get(Character, ids["loren"])
++    bare = _sheet(ids)
++    if with_habits(db, bare, loren) is not bare:
++        fail("DH1: an empty world changes the sheet")
++    feed = goal(db, ids, "chapin", "Donne la moulée de Valdrak")
++    closed = goal(db, ids, "idle", "Ne fait plus cela")
++    goal(db, ids, "chapin", "Veut empoisonner Loren", kind="volition")
++    schedule(db, ids, "chapin", ("matin", "room", feed), ("matin", "hall", feed), ("soir", "room", feed), ("nuit", "yard", None))
++    schedule(db, ids, "bel", ("nuit", "yard", None))
++    schedule(db, ids, "idle", ("matin", "room", closed))
++    write_npc_goal_status(db, goal=db.get(NpcGoal, closed), new_status="abandoned", changed_by="x")
++    schedule(db, ids, "spy", ("matin", "room", None))
++    schedule(db, ids, "dead", ("matin", "room", None))
++    db.get(Character, ids["dead"]).vital_status = "dead"
++    db.commit()
++
++    full = with_habits(db, _sheet(ids, ("yard", "Cour")), loren)
++    got = [(ref.name, text) for ref, text in full.habits]
++    want = [("Chapin", "le matin et le soir, « Chambre » : Donne la moulée de Valdrak ; la nuit, « Cour »"),
++            ("Zoé", "le matin, « Chambre »"), ("Bel", "la nuit, « Cour »")]
++    if got != want:
++        fail(f"DH1: the habits are {got}")
++    prose = "[RÉUSSITE] Chapin entre dans la Chambre avec la moulée de Valdrak."
++    if judge_narration(prose, bare).passed or not judge_narration(prose, full).passed:
++        fail("DH2: a usual person is judged wrongly")
++    told, untold = _render_fact_sheet(full), _render_fact_sheet(bare)
++    if any(f"- {name} — {text}" not in told for name, text in want) or "Présences habituelles" in untold \
++            or "empoisonner" in told or "Ombre" in told:
++        fail(f"DH3: the narrator reads {told!r}")
++    if [h["id"] for h in fact_sheet_dict(full)["habits"]] != [ids["chapin"], ids["idle"], ids["bel"]]:
++        fail("DH3: fact_sheet_dict does not carry the habits")
++    add_entity_fact(db, entity_id=ids["chapin"], facet="description", content="x", created_by="creator_crud")
++    from world_engine.models import FactDefault
++
++    worn = add_entity_fact(db, entity_id=ids["chapin"], facet="tenue", content="Un tablier.", created_by="creator_crud")
++    db.add(FactDefault(world_id=ids["world"], fact_id=worn.id, scope_type="world", level="knows", created_by="x"))
++    db.commit()
++    seen = with_appearances(db, with_habits(db, _sheet(ids, npcs=[("chapin", "Chapin")]), loren), ids["loren"])
++    if seen.appearances != (("Chapin", "Un tablier."),):
++        fail(f"DH3: the outfits told are {seen.appearances}")
++
++    from world_engine import day_habits
++
++    day_habits.MAX_HABIT_PEOPLE = 1
++    few = with_habits(db, _sheet(ids, ("yard", "Cour")), loren)
++    day_habits.MAX_HABIT_PEOPLE = MAX_HABIT_PEOPLE
++    if [(ref.name, text) for ref, text in few.habits] != want[:1]:
++        fail(f"DH1: the cap leaves {few.habits}")
++
++
++def rule_dh4() -> None:
++    tree = ast.parse(DAY.read_text(encoding="utf-8"))
++    func = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "resolve_day"), None)
++    calls = [ast.unparse(n) for n in ast.walk(func or tree) if isinstance(n, ast.Call)
++             and ast.unparse(n.func) == "with_appearances"]
++    if len(calls) != 1 or "with_habits(db, freeze_facts(" not in calls[0]:
++        fail(f"DH4: resolve_day calls {calls}")
++
++
++def rule_dh5(db, ids) -> None:
++    from world_engine.day_concordance import _ConcordContext, _rung_presence
++    from world_engine.day_extract import Mention
++
++    schedule(db, ids, "bel", *((p, "yard", None) for p in ("matin", "apres-midi", "soir", "nuit")))
++    fields = {f: None for f in Mention.__dataclass_fields__}
++    mention = Mention(**{**fields, "category": "person", "kind": "inferred", "surface_form": "elle"})
++    found = {}
++    for place in ("yard", "hall"):
++        ctx = _ConcordContext(world_id=ids["world"], place_candidate_ids=(ids[place],),
++                              reachable_location_ids=frozenset(), surfaces=())
++        found[place] = ids["bel"] in (_rung_presence(mention, ctx, db) or [])
++    if found != {"yard": True, "hall": False}:
++        fail(f"DH5: Bel is found at {found}")
++
++
++def rule_dh6(db, ids) -> None:
++    from world_engine.context import _npc_context_standing
++    from world_engine.models import World
++    from world_engine.writes import write_character_location
++
++    bread = goal(db, ids, "bel", "Pétrit le pain")
++    goal(db, ids, "bel", "Garde la porte")
++    schedule(db, ids, "bel", ("matin", "yard", bread))
++    write_character_location(db, entity_id=ids["bel"], to_location_id=ids["yard"])
++    db.get(World, ids["world"]).current_phase = "matin"
++    db.commit()
++    told = _npc_context_standing(ids["bel"], ids["yard"], db)
++    if "Pétrit le pain" not in told or "Garde" in told:
++        fail(f"DH6: in the morning Bel is told {told!r}")
++
++
++def rule_dh7() -> None:
++    from world_engine.day_narration_guard import extract_names
++
++    cases = (("Il mange. Celle-ci est bonne. Celui-là rit. Lui aussi.", set()), ("Jean-Luc arrive.", {"Jean-Luc"}),
++             ("Celle-ci Chapin la pose.", {"Chapin"}))
++    for prose, want in cases:
++        if extract_names(prose) != want:
++            fail(f"DH7: « {prose} » names {sorted(extract_names(prose))}")
++
++
++def main() -> None:
++    try:
++        from sqlmodel import Session, SQLModel
++
++        import world_engine.models  # noqa: F401
++        from world_engine.db import engine
++
++        SQLModel.metadata.create_all(engine)
++        with Session(engine) as db:
++            ids = fixture(db)
++            rules_sheet(db, ids)
++            rule_dh5(db, ids)
++            rule_dh6(db, ids)
++        rule_dh4()
++        rule_dh7()
++    except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++        fail(f"crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        sys.exit(1)
++    print("PASS: day_habits -- DH1-DH7: the narrator knows who is usually there, and the schedule comes first")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tooling/verify/checks/npc_goal_read.py b/tooling/verify/checks/npc_goal_read.py
+index 2319933..97b0767 100644
+--- a/tooling/verify/checks/npc_goal_read.py
++++ b/tooling/verify/checks/npc_goal_read.py
+@@ -86,6 +86,14 @@ ALLOWED_MODULES = {
+     # kind) reaches the creator's own answer payload -- exactly what
+     # entity_dossier exists to do.
+     "src/world_engine/lore_selectors.py",
++    # TICKET-0137 (BRIEF-0137-B). STANDING goals ONLY, reached through
++    # `npc_schedule.standing_goal_id`: the occupation Nia chose to give the
++    # day's narrator (C1) and the desk's schedule proposals. A READ MODULE
++    # returning text; its consumers never see an NpcGoal row.
++    "src/world_engine/schedule_text.py",
++    # TICKET-0137. A check fixture, not a reader: it closes a seeded goal
++    # (observation_runner.py's precedent, by name).
++    "tooling/verify/checks/day_habits.py",
+ }
+ 
+ FAILURES: list[str] = []
