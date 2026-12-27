@@ -416,6 +416,15 @@ PROMPT_REGISTRY: dict[str, PromptSpec] = {
         default_model=_author_model,
         premise="creator",
     ),
+    "desk_occupation": PromptSpec(
+        surface="authoring",
+        world_scoped=False,
+        dry_run_capable=False,
+        call_sites=("src/world_engine/desk_writer.py:write_occupation",),
+        default_model=_author_model,
+        premise="none",
+        premise_reason="Restates the comment in one sentence.",
+    ),
     "desk_name": PromptSpec(
         surface="authoring",
         world_scoped=False,

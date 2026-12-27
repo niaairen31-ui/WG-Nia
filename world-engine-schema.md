@@ -1,6 +1,6 @@
 # WORLD ENGINE — Database Schema
 
-Current schema version: v2.34
+Current schema version: v2.35
 Append-only history: world-engine-schema-changelog.md (repo root)
 
 -----
@@ -802,7 +802,9 @@ BRIEF-0074-a). Curated config, same family as `location_type_catalog` /
 `world_law`: no `change_history`, written ONLY via
 `writes.write_npc_schedule` (full-replace per NPC). Sparse by decision
 (B1) — absence of a row is legal; `schedule_reads.py::where_is` supplies
-the fallback. `standing_goal_id`, when set, must reference an `npc_goal`
+the fallback. One row for a phase is a fixed place; several are a phase
+without one: the NPC may be found at any of them (v2.35, TICKET-0137), and
+they share one `standing_goal_id` (writer-enforced). `standing_goal_id`, when set, must reference an `npc_goal`
 row belonging to the same `npc_id` with `kind='standing'` (writer-enforced,
 not a DB constraint — SQLite CHECK cannot cross-reference another table's
 row).
@@ -818,13 +820,13 @@ CREATE TABLE npc_schedule (
   created_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at        DATETIME DEFAULT CURRENT_TIMESTAMP
 );
-CREATE UNIQUE INDEX idx_npc_schedule_npc_phase ON npc_schedule(npc_id, phase);
+CREATE UNIQUE INDEX idx_npc_schedule_npc_phase_place ON npc_schedule(npc_id, phase, location_id);
 CREATE INDEX idx_npc_schedule_location_phase ON npc_schedule(location_id, phase);
 ```
 -- NOTE: no calendrical axis in v1 (A1a) — `phase` is a pure day-cycle,
---       never widened to `(npc_id, phase, day_kind)` if a calendar lands
+--       never widened with `day_kind` if a calendar lands
 --       later (SQLite treats NULLs as DISTINCT inside a UNIQUE index, so
---       that widening would silently lose the one-row-per-NPC-per-phase
+--       that widening would silently lose the one-row-per-NPC-phase-place
 --       guarantee). The correct future path is the `faction_membership`
 --       partial-unique idiom: one partial UNIQUE `WHERE day_kind IS NULL`,
 --       one `WHERE day_kind IS NOT NULL`.

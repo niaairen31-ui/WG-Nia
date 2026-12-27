@@ -86,6 +86,23 @@ def answer_decision(jdb: Session, decision: DeskDecision, option: DeskOption) ->
     jdb.add(decision)
 
 
+def _tick(jdb: Session, option: DeskOption) -> None:
+    option.chosen = True
+    jdb.add(option)
+
+
+def answer_many(jdb: Session, decision: DeskDecision, options: list[DeskOption]) -> None:
+    """The several options she ticked; the decision reads as their labels."""
+    if decision.key is not None or not options or any(o.decision_id != decision.id for o in options):
+        raise ValueError("desk journal: this question does not await that answer")
+    ordered = sorted(options, key=lambda o: o.rank)
+    for option in ordered:
+        _tick(jdb, option)
+    decision.key, decision.value = "plusieurs", str(len(ordered))
+    decision.label, decision.decided_by = ", ".join(o.label for o in ordered), "nia"
+    jdb.add(decision)
+
+
 def forget_decisions(jdb: Session, comment_id: str) -> None:
     """« Relancer »: the comment is read again from nothing. Its decisions
     and options go; its proposals and cards stay."""

@@ -86,6 +86,16 @@ ALLOWED_MODULES = {
     # kind) reaches the creator's own answer payload -- exactly what
     # entity_dossier exists to do.
     "src/world_engine/lore_selectors.py",
+    # TICKET-0137 (BRIEF-0137-B). STANDING goals ONLY, reached through
+    # `npc_schedule.standing_goal_id`: the occupation Nia chose to give the
+    # day's narrator (C1) and the desk's schedule proposals. A READ MODULE
+    # returning text; its consumers never see an NpcGoal row.
+    "src/world_engine/schedule_text.py",
+    # TICKET-0137. A check fixture, not a reader: it closes a seeded goal
+    # (observation_runner.py's precedent, by name).
+    "tooling/verify/checks/day_habits.py",
+    # TICKET-0137. Same: it counts the occupations the desk opened.
+    "tooling/verify/checks/desk_apply.py",
 }
 
 FAILURES: list[str] = []

@@ -54,7 +54,7 @@
           <div class="empty">Personne.</div>
         {:else}
           {#each group.npcs as npc (npc.npc_id)}
-            <span class="badge b-other" style="margin:2px 4px 0 0;">{npc.name} <span style="opacity:0.6">({npc.source})</span></span>
+            <span class="badge b-other" style="margin:2px 4px 0 0;">{npc.name} <span style="opacity:0.6">({npc.source}{npc.no_fixed_place ? ', sans lieu fixe' : ''})</span></span>
           {/each}
         {/if}
       </div>

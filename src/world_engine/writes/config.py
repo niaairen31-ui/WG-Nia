@@ -418,6 +418,21 @@ def upsert_conversation_window_config(
     return new_row
 
 
+def _require_standing_goal(db: Session, npc_id: str, standing_goal_id: str) -> None:
+    # Raw SQL, not the NpcGoal ORM class: N1 (npc_goal_read.py) scopes
+    # ORM/content access to context-assembly modules; a write-time FK
+    # + business-rule probe is a different kind of access, same as
+    # `write_npc_schedule`'s own DELETE.
+    goal_row = db.execute(
+        text("SELECT npc_id, kind FROM npc_goal WHERE id = :id"), {"id": standing_goal_id},
+    ).first()
+    if goal_row is None or goal_row.npc_id != npc_id or goal_row.kind != "standing":
+        raise ValueError(
+            f"write_npc_schedule: standing_goal_id {standing_goal_id!r} is not a "
+            f"'standing' npc_goal belonging to {npc_id!r}"
+        )
+
+
 def write_npc_schedule(
     db: Session,
     *,
@@ -431,8 +446,10 @@ def write_npc_schedule(
 
     Each item is `{"phase": str, "location_id": str, "standing_goal_id":
     str | None}` — validated all-or-nothing before any write: `phase` in
-    `SCHEDULE_PHASES`, no duplicate phase within one payload (defense in
-    depth — `idx_npc_schedule_npc_phase` is the structural guard),
+    `SCHEDULE_PHASES`; several items may share a phase, one per place (the
+    NPC has no fixed place then, TICKET-0137), never the same place twice
+    (defense in depth — `idx_npc_schedule_npc_phase_place` is the structural
+    guard) and never two occupations for one phase;
     `location_id` resolves to an ACTIVE, non-zone location of the same world
     (zone: `ZoneRefusal`, a `ValueError`), and `standing_goal_id`, when
     present, is a `kind == "standing"` `npc_goal` row of `npc_id`.
@@ -441,7 +458,7 @@ def write_npc_schedule(
     the delete runs, nothing is inserted (B1, sparse table).
     """
     clean: list[tuple[str, str, Optional[str]]] = []
-    seen_phases: set[str] = set()
+    occupations: dict[str, Optional[str]] = {}
     for item in rows:
         phase = str(item.get("phase") or "").strip()
         location_id = str(item.get("location_id") or "").strip()
@@ -449,9 +466,10 @@ def write_npc_schedule(
 
         if phase not in SCHEDULE_PHASES:
             raise ValueError(f"write_npc_schedule: invalid phase {phase!r}")
-        if phase in seen_phases:
-            raise ValueError(f"write_npc_schedule: duplicate phase {phase!r}")
-        seen_phases.add(phase)
+        if any(phase == p and location_id == loc for p, loc, _goal in clean):
+            raise ValueError(f"write_npc_schedule: the same place twice for {phase!r}")
+        if occupations.setdefault(phase, standing_goal_id) != standing_goal_id:
+            raise ValueError(f"write_npc_schedule: two occupations for {phase!r}")
 
         location = db.get(Entity, location_id)
         if (
@@ -467,20 +485,7 @@ def write_npc_schedule(
         require_visitable(db, location_id, what=f"Horaire ({phase})")
 
         if standing_goal_id is not None:
-            # Raw SQL, not the NpcGoal ORM class: N1 (npc_goal_read.py) scopes
-            # ORM/content access to context-assembly modules; a write-time FK
-            # + business-rule probe is a different kind of access, same as
-            # this function's own DELETE below.
-            goal_row = db.execute(
-                text("SELECT npc_id, kind FROM npc_goal WHERE id = :id"),
-                {"id": standing_goal_id},
-            ).first()
-            if goal_row is None or goal_row.npc_id != npc_id or goal_row.kind != "standing":
-                raise ValueError(
-                    f"write_npc_schedule: standing_goal_id {standing_goal_id!r} is not a "
-                    f"'standing' npc_goal belonging to {npc_id!r}"
-                )
-
+            _require_standing_goal(db, npc_id, standing_goal_id)
         clean.append((phase, location_id, standing_goal_id))
 
     _record_schedule_contacts(db, world_id=world_id, npc_id=npc_id, clean=clean)

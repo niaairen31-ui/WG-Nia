@@ -33,7 +33,7 @@ DESK_KINDS: tuple[DeskKind, ...] = (
     DeskKind(
         "fait_modifier", "Modifier un fait",
         "Corriger une information durable déjà écrite sur une fiche : la tenue, le physique, la "
-        "description, une habitude, l'histoire ou le caractère d'une personne, d'un lieu ou d'une faction.",
+        "description, l'histoire ou le caractère d'une personne, d'un lieu ou d'une faction.",
         "Sa cape est rouge, pas bleue."),
     DeskKind(
         "fait_ajouter", "Ajouter un fait",
@@ -44,6 +44,11 @@ DESK_KINDS: tuple[DeskKind, ...] = (
         "fait_retirer", "Retirer un fait",
         "Enlever d'une fiche une information qui ne devrait pas y être, sans la remplacer.",
         "Enlève l'idée qu'il a peur du feu."),
+    DeskKind(
+        "horaire", "Changer l'horaire",
+        "Dire où une personne se trouve d'habitude, ou ce qu'elle y fait d'habitude, à un moment de la "
+        "journée : son horaire, sa routine, sa tournée, son poste, ses heures de travail.",
+        "Le matin, la cuisinière prépare le pain au réfectoire."),
     DeskKind(
         "renommer", "Renommer",
         "Donner un autre nom à une personne, un lieu, une faction ou un objet qui existe déjà.",

@@ -19,12 +19,21 @@ from .desk_kinds import (
 
 NONE_KEY = "aucun"
 YES, NO = "oui", "non"
+# TICKET-0137: the comment does not say it, so she is asked whatever the
+# confidence; and a moment without a fixed place.
+UNSAID, NO_FIXED_PLACE = "non_dit", "libre"
+NO_FIXED_PLACE_FR = "Sans lieu fixe, ou un autre lieu : je choisis dans la liste"
+# The kinds that change the day's text or its steps, never a fiche.
+TEXT_KINDS = ("passage", "action_impossible")
+# The steps she answers by ticking several options.
+MANY_STEPS = ("lieux",)
 MAX_CANDIDATES = 25
 MAX_LABEL_CHARS = 220
 
 # O1: the same step, asked to the creator. `recit` is never asked.
 ASKED_FR: dict[str, str] = {
     "sorte": "Quelle correction demandes-tu ?",
+    "suite": "Le passage sera réécrit. Faut-il aussi retenir quelque chose dans les fiches ?",
     "passage": "De quel passage parles-tu ?",
     "personne": "De quelle personne de la journée parles-tu ?",
     "fiche": "De quelle fiche parles-tu ?",
@@ -34,6 +43,9 @@ ASKED_FR: dict[str, str] = {
     "envers": "Envers qui ?",
     "sentiment": "Quel sentiment ?",
     "force": "Avec quelle force ?",
+    "moment": "À quel moment de la journée ?",
+    "lieu": "Où peut-on trouver cette personne à ce moment-là ?",
+    "lieux": "Dans quels lieux peut-on la trouver à ce moment-là ? Un seul : lieu fixe. Plusieurs : sans lieu fixe.",
 }
 
 
@@ -97,6 +109,17 @@ def kind_question(has_germ: bool) -> Question:
         options + (Option(OUT_OF_LIST, OUT_OF_LIST_DESCRIPTION),))
 
 
+def also_question(has_germ: bool) -> Question:
+    """Asked once a comment is read as a rewrite: every kind that changes a
+    fiche, or nothing."""
+    kinds = [k for k in offered_kinds(has_germ) if k.key not in TEXT_KINDS]
+    return Question(
+        "Le passage sera réécrit. Le commentaire dit-il aussi quelque chose qui restera vrai après cette "
+        "journée, à écrire dans les fiches du monde ?",
+        (Option(NONE_KEY, "Rien de plus : il ne parle que de ce passage."),
+         *(Option(k.key, f"{k.label}. {k.description} Exemple : « {k.example} »") for k in kinds)))
+
+
 def narrative_question() -> Question:
     return Question(
         "Une fois cette correction faite dans les fiches, le passage commenté dit-il encore quelque chose "
@@ -136,3 +159,21 @@ def relation_question() -> Question:
 def intensity_question() -> Question:
     return Question("Avec quelle force ?",
                     tuple(Option(key, label) for key, (_value, label) in INTENSITY_LABELS_FR.items()))
+
+
+def moment_question() -> Question:
+    return Question("À quel moment de la journée le commentaire place-t-il cette habitude ?", (
+        Option("matin", "Le matin."), Option("apres-midi", "L'après-midi."), Option("soir", "Le soir."),
+        Option("nuit", "La nuit."), Option("journee", "Toute la journée, jour et nuit."),
+        Option(UNSAID, "Le commentaire ne le dit pas.")))
+
+
+def place_question(named: Iterable[Candidate]) -> Coded:
+    """Over the places the comment names only: a place it does not name is
+    hers to say, never the model's."""
+    made = coded("l", "Où cette personne se trouve-t-elle à ce moment-là, d'après le commentaire ?",
+                 list(named)[: MAX_CANDIDATES - 1], "Le commentaire ne le dit pas.")
+    options = made.question.options[:-1] + (
+        Option(NO_FIXED_PLACE, "Sans lieu fixe : une tournée, ou plusieurs de ces lieux."),
+        Option(UNSAID, "Le commentaire ne le dit pas."))
+    return Coded(Question(made.question.instructions, options), made.values)

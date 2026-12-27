@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 from sqlmodel import Session, select
 
-from .models import Character, Entity, Gathering, GatheringMember, NpcSchedule, World
+from .models import SCHEDULE_PHASES, Character, Entity, Gathering, GatheringMember, NpcSchedule, World
 
 # C1 -- time-relative precedence. TWO branches, ONE accessor. The present
 # is a set of FACTS (a roster, a stored location); a future phase is a set
@@ -60,15 +60,43 @@ FUTURE_PRECEDENCE: tuple[str, ...] = (
 class Resolution:
     npc_id: str
     phase: str
-    location_id: Optional[str]
+    location_id: Optional[str]  # None too when the phase has no fixed place
     source: str
     standing_goal_id: Optional[str] = None
+    # Where he may be: the one place, or each place of a phase without a fixed
+    # one (TICKET-0137, B2). Empty only when unknown.
+    places: tuple[str, ...] = ()
 
 
 # Each lookup takes (npc_id, phase, session) and returns None (no answer
-# from this source) or a `(location_id, standing_goal_id)` pair.
+# from this source) or a `(places, standing_goal_id)` pair, `places` non-empty.
 # `standing_goal_id` is always None except for `_lookup_schedule`.
-_LookupResult = Optional[tuple[str, Optional[str]]]
+_LookupResult = Optional[tuple[tuple[str, ...], Optional[str]]]
+
+
+def schedule_rows(db: Session, npc_id: str, phase: str) -> list[NpcSchedule]:
+    """The NPC's rows for one phase, one per place, in a stable order."""
+    return list(db.exec(
+        select(NpcSchedule).where(NpcSchedule.npc_id == npc_id, NpcSchedule.phase == phase)
+        .order_by(NpcSchedule.location_id)
+    ).all())
+
+
+def schedules_at(db: Session, world_id: str, location_id: str) -> list[NpcSchedule]:
+    """Every schedule row naming this place, of the world's alive, active and
+    public NPCs, by name then moment of the day."""
+    rows = db.exec(
+        select(NpcSchedule, Entity.name)
+        .join(Entity, Entity.id == NpcSchedule.npc_id)
+        .join(Character, Character.id == NpcSchedule.npc_id)
+        .where(
+            NpcSchedule.world_id == world_id, NpcSchedule.location_id == location_id,
+            Entity.status == "active", Entity.is_public == True,  # noqa: E712
+            Character.character_type == "npc", Character.vital_status == "alive",
+        )
+    ).all()
+    ordered = sorted(rows, key=lambda r: (r[1].casefold(), r[0].npc_id, SCHEDULE_PHASES.index(r[0].phase)))
+    return [row for row, _name in ordered]
 
 
 def _lookup_gathering(npc_id: str, phase: str, db: Session) -> _LookupResult:
@@ -82,21 +110,19 @@ def _lookup_gathering(npc_id: str, phase: str, db: Session) -> _LookupResult:
             Gathering.dissolved_at.is_(None),
         )
     ).first()
-    return (row.location_id, None) if row is not None else None
+    return ((row.location_id,), None) if row is not None else None
 
 
 def _lookup_current_location(npc_id: str, phase: str, db: Session) -> _LookupResult:
     character = db.get(Character, npc_id)
     if character is None or character.current_location_id is None:
         return None
-    return (character.current_location_id, None)
+    return ((character.current_location_id,), None)
 
 
 def _lookup_schedule(npc_id: str, phase: str, db: Session) -> _LookupResult:
-    row = db.exec(
-        select(NpcSchedule).where(NpcSchedule.npc_id == npc_id, NpcSchedule.phase == phase)
-    ).first()
-    return (row.location_id, row.standing_goal_id) if row is not None else None
+    rows = schedule_rows(db, npc_id, phase)
+    return (tuple(r.location_id for r in rows), rows[0].standing_goal_id) if rows else None
 
 
 def _lookup_unknown(npc_id: str, phase: str, db: Session) -> _LookupResult:
@@ -125,10 +151,10 @@ def where_is(npc_id: str, phase: str, db: Session, *, is_present: bool) -> Resol
             return Resolution(npc_id=npc_id, phase=phase, location_id=None, source="unknown")
         result = _SOURCE_LOOKUPS[name](npc_id, phase, db)
         if result is not None:
-            location_id, standing_goal_id = result
+            places, standing_goal_id = result
             return Resolution(
-                npc_id=npc_id, phase=phase, location_id=location_id,
-                source=name, standing_goal_id=standing_goal_id,
+                npc_id=npc_id, phase=phase, location_id=places[0] if len(places) == 1 else None,
+                source=name, standing_goal_id=standing_goal_id, places=places,
             )
     return Resolution(npc_id=npc_id, phase=phase, location_id=None, source="unknown")
 
@@ -157,14 +183,15 @@ def _active_npc_ids(db: Session, world_id: Optional[str] = None) -> list[str]:
 def who_is_at(
     location_id: str, phase: str, db: Session, *, is_present: bool, world_id: Optional[str] = None,
 ) -> list[str]:
-    """NPCs `where_is` resolves to `location_id` at `phase`. Scoped to the
+    """NPCs `where_is` resolves to `location_id` at `phase`, those without a
+    fixed place then included when it is one of their places. Scoped to the
     alive, active NPCs of `world_id`'s world (None: the ACTIVE world). One
     resolution rule, two readers (this and `unresolved_npcs`); neither
     reimplements precedence."""
     return [
         npc_id
         for npc_id in _active_npc_ids(db, world_id)
-        if where_is(npc_id, phase, db, is_present=is_present).location_id == location_id
+        if location_id in where_is(npc_id, phase, db, is_present=is_present).places
     ]
 
 

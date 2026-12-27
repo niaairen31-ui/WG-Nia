@@ -20,11 +20,13 @@ from sqlmodel import Session
 
 from ..desk_agent import NAME_TAKEN, name_taken
 from ..lore_write_apply import apply_proposal
-from ..models import Entity, Fact, ProposedMutation, Relation
+from ..models import SCHEDULE_PHASES, Entity, Fact, ProposedMutation, Relation
 from ..models.journal import DeskProposal
 from ..prose_render import fact_text
 from ..sandbox import require_sandbox
-from ..writes import _find_perceived_relation
+from ..schedule_reads import schedule_rows
+from ..schedule_text import occupation_id, slots_text
+from ..writes import _find_perceived_relation, write_npc_goal, write_npc_schedule
 from ..writes.journal import set_proposal_status
 from ..zone_rules import ZoneRefusal, require_visitable
 from . import crud as _crud
@@ -33,6 +35,7 @@ _log = logging.getLogger(__name__)
 
 ALREADY_ANSWERED = "Cette proposition a déjà reçu une réponse."
 FACT_MOVED = "Ce fait a changé depuis la proposition. Commente de nouveau."
+SCHEDULE_MOVED = "Cet horaire a changé depuis la proposition. Commente de nouveau."
 GONE = "La fiche visée n'existe plus."
 
 
@@ -91,6 +94,33 @@ def _fact_remove(db: Session, world_id: str, proposal: DeskProposal) -> str:
     fact_id = fact.id
     _crud.delete_entity_fact(fact_id, db)
     return fact_id
+
+
+def _schedule(db: Session, world_id: str, proposal: DeskProposal) -> str:
+    """The moments named are replaced, the others stay. The occupation is the
+    NPC's standing goal of these words, opened when he has none (A1,
+    TICKET-0137); without words each moment keeps its own. One commit."""
+    payload = proposal.payload
+    npc, phases = _entity(db, world_id, payload["entity_id"]), payload["phases"]
+    if slots_text(db, npc.id, phases) != proposal.before_text:
+        raise DeskRefused(SCHEDULE_MOVED)
+    held = {phase: schedule_rows(db, npc.id, phase) for phase in SCHEDULE_PHASES}
+    goals = {phase: rows[0].standing_goal_id if rows else None for phase, rows in held.items()}
+    if payload["occupation"]:
+        goal_id = occupation_id(db, npc.id, payload["occupation"])
+        if goal_id is None:
+            goal = write_npc_goal(db, world_id=world_id, npc_id=npc.id, description=payload["occupation"],
+                                  horizon="long", kind="standing", changed_by="creator")
+            db.flush()
+            goal_id = goal.id
+        goals.update(dict.fromkeys(phases, goal_id))
+    places = {phase: payload["location_ids"] if phase in phases else [r.location_id for r in rows]
+              for phase, rows in held.items()}
+    write_npc_schedule(db, world_id=world_id, npc_id=npc.id, changed_by="creator", rows=[
+        {"phase": phase, "location_id": place, "standing_goal_id": goals[phase]}
+        for phase in SCHEDULE_PHASES for place in places[phase]])
+    db.commit()
+    return npc.id
 
 
 def _rename(db: Session, world_id: str, proposal: DeskProposal) -> str:
@@ -187,6 +217,7 @@ APPLIERS: dict[str, Callable[[Session, str, DeskProposal], Optional[str]]] = {
     "fait_modifier": _fact_change,
     "fait_ajouter": _fact_add,
     "fait_retirer": _fact_remove,
+    "horaire": _schedule,
     "renommer": _rename,
     "relation": _relation,
     "personnage_creer": _character_new,

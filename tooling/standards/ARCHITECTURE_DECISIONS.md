@@ -21277,6 +21277,42 @@ Deferred: a world born in the sandbox (reactivation: Nia creates one there
 and wants it in prod); runtime entity types (reactivation: the ticket that
 lets such a world be deleted).
 
+## TICKET-0137 -- An NPC's schedule, from the desk to the narrator (BRIEF-0137-a, BRIEF-0137-b, BRIEF-0137-c, BRIEF-0137-d, schema v2.35)
+
+In the sandbox Nia asked, three ways, that the Chapin feed the pets in the
+morning. The desk had no such correction: it proposed a rename, then a fact.
+And no schedule reached a day: the narrator never read one, and an NPC was
+looked for where he was last seen.
+
+A1 -- the desk's tenth kind, `horaire`: a moment of the day, where, and the
+occupation (a `standing` goal, opened when no active one says the same).
+Rejected: moment and place only (what he does would be lost).
+
+B2 -- a moment has one fixed place or several possible ones: `npc_schedule`
+holds one row per NPC, phase and place. The desk never guesses a place the
+comment does not name; Nia picks one, or « sans lieu fixe » and ticks several.
+Rejected: B1, one place only; an occupation without any place (nothing would
+read it: a day looks people up by place).
+
+C1 -- `day_habits` tells the narrator who is usually where the day happens,
+and the presence rung reads a day's moments as still to come, so the
+schedule wins over the last known place. **INV-77.** Accepted cost: an NPC a
+day or an event moved is found again at his usual place. Rejected: C2,
+storing the schedule only.
+
+D1 -- a comment read as a rewrite is also asked whether it says something
+lasting; that correction is proposed first and told to the rewrite.
+Rejected: D2, one correction per comment.
+
+In Play, the occupation told to an NPC is the one of the current phase: with
+one per moment, « the most recent » named the wrong one.
+
+Deferred: several moments in one comment, « matin et soir » (reactivation: a
+« Suivi » card or a refused `horaire` asks for it); the occupation as a
+secret (reactivation: Nia wants a cover for one); recording an encounter with
+a usual person the narrator brought in (reactivation: Nia corrects a
+character who does not know someone he met that way).
+
 ---
 
 *Co-built with Claude, June 2026.*

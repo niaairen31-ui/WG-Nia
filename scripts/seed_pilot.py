@@ -2742,6 +2742,17 @@ DESK_PROMPT_HEADS = (
         variables=["entity", "facet", "before", "comment", "passage"],
         destination="local",
     ),
+    # TICKET-0137 (A1): what an NPC usually does at a moment of the day.
+    dict(
+        id="pt-desk-occupation",
+        name="Guichet — l'occupation d'un horaire",
+        usage="desk_occupation",
+        world_id=None,
+        system_prompt=desk_prompts.DESK_OCCUPATION_SYSTEM_PROMPT,
+        user_template=desk_prompts.DESK_OCCUPATION_USER_TEMPLATE,
+        variables=["entity", "when", "before", "comment", "passage"],
+        destination="local",
+    ),
     dict(
         id="pt-desk-name",
         name="Guichet — le nouveau nom",

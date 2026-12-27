@@ -1,0 +1,545 @@
+diff --git a/scripts/apply_ticket_0137_desk_prompts.py b/scripts/apply_ticket_0137_desk_prompts.py
+index 7788c46..85c800b 100644
+--- a/scripts/apply_ticket_0137_desk_prompts.py
++++ b/scripts/apply_ticket_0137_desk_prompts.py
+@@ -1,5 +1,6 @@
+ """One-shot, idempotent delivery of the desk's `desk_occupation` prompt head
+-onto the live DB (TICKET-0137, BRIEF-0137-C).
++and of the new `desk_passage` rule onto the live DB (TICKET-0137,
++BRIEF-0137-C, BRIEF-0137-D).
+ 
+ Same CREATE-HEAD pattern as apply_ticket_0134_desk_rule_prompt.py: it goes
+ over every desk head, so a database that lacks an older one gets it too. It
+@@ -8,6 +9,11 @@ seed_pilot.DESK_PROMPT_HEADS (single source) -- and relies on
+ upsert_prompt_template's idempotence (S2): an existing head's text is never
+ touched.
+ 
++The rule is one fragment of `pt-desk-passage`'s CURRENT text
++(desk_prompts.DESK_PASSAGE_FRAGMENT_0137), so an edit made in the Prompts tab
++is kept: new text present -> unchanged; old text present -> replaced in a new
++`prompt_version`, the old one untouched; neither -> said, to edit by hand.
++
+ Touches nothing else: no canon row, no other template. Safe to re-run.
+ 
+     python scripts/apply_ticket_0137_desk_prompts.py
+@@ -33,8 +39,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
+ 
+ from sqlmodel import Session  # noqa: E402
+ 
++import desk_prompts  # noqa: E402
+ import seed_pilot  # noqa: E402
+ from world_engine.db import engine  # noqa: E402
++from world_engine.models import PromptTemplate  # noqa: E402
++from world_engine.prompt_store import current_prompt  # noqa: E402
++from world_engine.writes import write_prompt_version  # noqa: E402
++
++PASSAGE_HEAD = "pt-desk-passage"
++NOTE = "TICKET-0137 BRIEF-0137-D -- a rewrite drops what the comment replaces"
+ 
+ 
+ def deliver_heads(session: Session) -> None:
+@@ -47,10 +60,26 @@ def deliver_heads(session: Session) -> None:
+             print(f"{name[1:]:<8} {table}/{id_}")
+ 
+ 
++def deliver_passage_rule(session: Session) -> None:
++    current = current_prompt(session, session.get(PromptTemplate, PASSAGE_HEAD))
++    old, new = desk_prompts.DESK_PASSAGE_FRAGMENT_0137
++    if new in current.system_prompt:
++        print(f"{PASSAGE_HEAD}: unchanged (v{current.version_number})")
++        return
++    if old not in current.system_prompt:
++        print(f"{PASSAGE_HEAD}: fragment not found, edit by hand -- {old}")
++        return
++    version = write_prompt_version(session, template_id=PASSAGE_HEAD, user_template=current.user_template, note=NOTE,
++                                   system_prompt=current.system_prompt.replace(old, new))
++    session.commit()
++    print(f"{PASSAGE_HEAD}: v{current.version_number} -> v{version.version_number}")
++
++
+ def main() -> None:
+     sys.stdout.reconfigure(errors="replace")
+     with Session(engine) as session:
+         deliver_heads(session)
++        deliver_passage_rule(session)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/scripts/desk_prompts.py b/scripts/desk_prompts.py
+index 3fcac8d..3b7dad2 100644
+--- a/scripts/desk_prompts.py
++++ b/scripts/desk_prompts.py
+@@ -37,7 +37,10 @@ temps que le passage.
+ 
+ - Fais ce que le commentaire demande, et rends le passage conforme à la \
+ correction déjà décidée s'il y en a une.
+-- Garde tout le reste : les événements, leur issue, les personnes et les \
++- Enlève du passage tout ce que le commentaire contredit ou remplace : un \
++objet, un aliment, un geste ou une personne n'y reste pas à côté de ce qui \
++prend sa place.
++- Garde le reste : les événements, leur issue, les personnes et les \
+ lieux nommés, et à peu près la longueur, sauf si le commentaire demande plus \
+ ou moins.
+ - N'ajoute aucun nom propre qui ne soit ni dans le passage, ni dans le \
+@@ -48,6 +51,15 @@ Réponds UNIQUEMENT avec un objet JSON valide sur une seule ligne :
+ {"texte":"..."}\
+ """
+ 
++# TICKET-0137: the only text that changed since TICKET-0133, old then new, for
++# `apply_ticket_0137_desk_prompts.py`.
++DESK_PASSAGE_FRAGMENT_0137 = ("""\
++- Garde tout le reste : les événements,""", """\
++- Enlève du passage tout ce que le commentaire contredit ou remplace : un \
++objet, un aliment, un geste ou une personne n'y reste pas à côté de ce qui \
++prend sa place.
++- Garde le reste : les événements,""")
++
+ DESK_PASSAGE_USER_TEMPLATE = """\
+ PASSAGE :
+ {passage}
+diff --git a/src/world_engine/desk_agent.py b/src/world_engine/desk_agent.py
+index 1a003d4..255b3c8 100644
+--- a/src/world_engine/desk_agent.py
++++ b/src/world_engine/desk_agent.py
+@@ -9,7 +9,9 @@ the kept ones instead of asking them twice. The chain:
+     sorte -> hors_liste: a « Suivi » card, and nothing else
+           -> action_impossible: the commented passage, or which one; its step
+              is proposed blocked, for « Rejouer », and a card asks the rule
+-          -> passage: the commented passage, or which one
++          -> passage: the commented passage, or which one; then `suite`,
++             whether the comment also holds something lasting, which goes
++             through its own kind's steps before the rewrite
+           -> fait_*: fiche, then fait (and facette when there is none to pick)
+           -> horaire: fiche, moment, lieu (and lieux, ticked by the creator)
+           -> renommer: fiche
+@@ -38,6 +40,7 @@ from .decision_client import Question, decide
+ from .desk_day import DeskDay, entity_candidates, facet_candidates, fact_candidates, germ_place
+ from .desk_kinds import CONFIDENCE_FLOOR, INTENSITY_LABELS_FR, KIND_BY_KEY, OUT_OF_LIST, OUT_OF_LIST_LABEL
+ from .facets import FACETS
++from .llm_parse import LlmParseError
+ from .models import Entity, Fact
+ from .models.journal import DeskComment, DeskDecision, DeskOption, DeskProposal
+ from .prose_render import fact_text
+@@ -53,6 +56,7 @@ NO_PERSON = "Je ne sais pas de quelle personne de la journée tu parles."
+ NO_STEP = "Cette journée n'a pas d'étape à bloquer. Commente le passage qui raconte l'action, ou repars de la déclaration."
+ ALREADY_BLOCKED = "Cette action est déjà bloquée dans la journée. Pour changer le texte, demande de réécrire le passage."
+ NO_PLACE = "Ce monde n'a encore aucun lieu où placer quelqu'un."
++SAME_NAME = "La fiche s'appelle déjà « {name} » : ce n'est pas un nouveau nom. Dis autrement ce que tu veux changer."
+ SAME_SCHEDULE = "L'horaire de « {name} » dit déjà cela."
+ NAME_TAKEN = "Une fiche active s'appelle déjà « {name} »."
+ 
+@@ -184,7 +188,29 @@ class _Run:
+         return int(picked.value)
+ 
+     def passage_kind(self) -> None:
+-        self.rewrite(self._passage_number(), "")
++        """D1 (TICKET-0137): a comment on the text may also say something
++        lasting. That correction is worked out first, so that a question
++        comes before any proposal; when it fails, the rewrite is proposed all
++        the same and the reason shown."""
++        number = self._passage_number()
++        also = self.step("suite", dq.also_question(bool(self.day.germs))).key
++        correction, stopped = "", None
++        if also != dq.NONE_KEY:
++            try:
++                correction = self.lasting(also)
++            except (DeskStop, LlmParseError) as exc:
++                stopped = exc
++        self.rewrite(number, correction)
++        if stopped is not None:
++            raise stopped
++
++    def lasting(self, kind: str) -> str:
++        """The correction of the world's fiches, in words for the rewrite."""
++        return {
++            "fait_modifier": self.fact_change, "fait_ajouter": self.fact_add, "fait_retirer": self.fact_remove,
++            "horaire": self.schedule, "renommer": self.rename, "relation": self.relation,
++            "personnage_creer": self.character_new, "personnage_rattacher": self.character_attach,
++        }[kind]()
+ 
+     def impossible(self) -> str:
+         """B1 (TICKET-0134): the step is proposed blocked, with her reason;
+@@ -287,6 +313,8 @@ class _Run:
+         entity_id = self.entity("fiche").value
+         before = self.name_of(entity_id)
+         after = desk_writer.write_name(self.db, self.day.world_id, entity=before, comment=self.comment.body)
++        if after == before:
++            raise DeskStop(SAME_NAME.format(name=before))
+         if name_taken(self.db, self.day.world_id, after, entity_id):
+             raise DeskStop(NAME_TAKEN.format(name=after))
+         self.propose("renommer", f"{before} devient {after}", {"entity_id": entity_id, "name": after},
+@@ -387,11 +415,7 @@ class _Run:
+         if kind == "passage":
+             self.passage_kind()
+             return
+-        correction = {
+-            "fait_modifier": self.fact_change, "fait_ajouter": self.fact_add, "fait_retirer": self.fact_remove,
+-            "horaire": self.schedule, "renommer": self.rename, "relation": self.relation, "personnage_creer": self.character_new,
+-            "personnage_rattacher": self.character_attach, "action_impossible": self.impossible,
+-        }[kind]()
++        correction = self.impossible() if kind == "action_impossible" else self.lasting(kind)
+         if not correction or self.comment.passage_number is None:
+             return
+         self.understood["correction"] = correction
+@@ -435,7 +459,6 @@ def run_comment(db: Session, jdb: Session, comment: DeskComment, day: DeskDay, d
+     """Read the comment as far as it goes and set its status; commits the
+     journal. A proposal already made is kept when a later step fails."""
+     from .decision_client import DecisionError
+-    from .llm_parse import LlmParseError
+     from .ollama_client import OllamaError
+ 
+     try:
+diff --git a/src/world_engine/desk_questions.py b/src/world_engine/desk_questions.py
+index 6364044..b29d099 100644
+--- a/src/world_engine/desk_questions.py
++++ b/src/world_engine/desk_questions.py
+@@ -23,6 +23,8 @@ YES, NO = "oui", "non"
+ # confidence; and a moment without a fixed place.
+ UNSAID, NO_FIXED_PLACE = "non_dit", "libre"
+ NO_FIXED_PLACE_FR = "Sans lieu fixe, ou un autre lieu : je choisis dans la liste"
++# The kinds that change the day's text or its steps, never a fiche.
++TEXT_KINDS = ("passage", "action_impossible")
+ # The steps she answers by ticking several options.
+ MANY_STEPS = ("lieux",)
+ MAX_CANDIDATES = 25
+@@ -31,6 +33,7 @@ MAX_LABEL_CHARS = 220
+ # O1: the same step, asked to the creator. `recit` is never asked.
+ ASKED_FR: dict[str, str] = {
+     "sorte": "Quelle correction demandes-tu ?",
++    "suite": "Le passage sera réécrit. Faut-il aussi retenir quelque chose dans les fiches ?",
+     "passage": "De quel passage parles-tu ?",
+     "personne": "De quelle personne de la journée parles-tu ?",
+     "fiche": "De quelle fiche parles-tu ?",
+@@ -106,6 +109,17 @@ def kind_question(has_germ: bool) -> Question:
+         options + (Option(OUT_OF_LIST, OUT_OF_LIST_DESCRIPTION),))
+ 
+ 
++def also_question(has_germ: bool) -> Question:
++    """Asked once a comment is read as a rewrite: every kind that changes a
++    fiche, or nothing."""
++    kinds = [k for k in offered_kinds(has_germ) if k.key not in TEXT_KINDS]
++    return Question(
++        "Le passage sera réécrit. Le commentaire dit-il aussi quelque chose qui restera vrai après cette "
++        "journée, à écrire dans les fiches du monde ?",
++        (Option(NONE_KEY, "Rien de plus : il ne parle que de ce passage."),
++         *(Option(k.key, f"{k.label}. {k.description} Exemple : « {k.example} »") for k in kinds)))
++
++
+ def narrative_question() -> Question:
+     return Question(
+         "Une fois cette correction faite dans les fiches, le passage commenté dit-il encore quelque chose "
+diff --git a/src/world_engine/desk_reads.py b/src/world_engine/desk_reads.py
+index 3a03d64..2f3a381 100644
+--- a/src/world_engine/desk_reads.py
++++ b/src/world_engine/desk_reads.py
+@@ -18,7 +18,7 @@ from .models.journal import DeskCard, DeskComment, DeskDecision, DeskOption, Des
+ from .writes.journal import current_generation
+ 
+ STEP_LABELS_FR: dict[str, str] = {
+-    "sorte": "Correction", "passage": "Passage", "fiche": "Fiche", "facette": "Sorte d'information", "fait": "Fait",
++    "sorte": "Correction", "passage": "Passage", "suite": "À retenir aussi", "fiche": "Fiche", "facette": "Sorte d'information", "fait": "Fait",
+     "recit": "Passage à réécrire", "qui": "Qui ressent", "envers": "Envers", "sentiment": "Sentiment", "force": "Force",
+     "personne": "Personne de la journée", "moment": "Moment", "lieu": "Lieu", "lieux": "Lieux possibles",
+ }
+diff --git a/tooling/standards/ARCHITECTURE_DECISIONS.md b/tooling/standards/ARCHITECTURE_DECISIONS.md
+index 62e088d..5d7f7e0 100644
+--- a/tooling/standards/ARCHITECTURE_DECISIONS.md
++++ b/tooling/standards/ARCHITECTURE_DECISIONS.md
+@@ -21277,6 +21277,42 @@ Deferred: a world born in the sandbox (reactivation: Nia creates one there
+ and wants it in prod); runtime entity types (reactivation: the ticket that
+ lets such a world be deleted).
+ 
++## TICKET-0137 -- An NPC's schedule, from the desk to the narrator (BRIEF-0137-a, BRIEF-0137-b, BRIEF-0137-c, BRIEF-0137-d, schema v2.35)
++
++In the sandbox Nia asked, three ways, that the Chapin feed the pets in the
++morning. The desk had no such correction: it proposed a rename, then a fact.
++And no schedule reached a day: the narrator never read one, and an NPC was
++looked for where he was last seen.
++
++A1 -- the desk's tenth kind, `horaire`: a moment of the day, where, and the
++occupation (a `standing` goal, opened when no active one says the same).
++Rejected: moment and place only (what he does would be lost).
++
++B2 -- a moment has one fixed place or several possible ones: `npc_schedule`
++holds one row per NPC, phase and place. The desk never guesses a place the
++comment does not name; Nia picks one, or « sans lieu fixe » and ticks several.
++Rejected: B1, one place only; an occupation without any place (nothing would
++read it: a day looks people up by place).
++
++C1 -- `day_habits` tells the narrator who is usually where the day happens,
++and the presence rung reads a day's moments as still to come, so the
++schedule wins over the last known place. **INV-77.** Accepted cost: an NPC a
++day or an event moved is found again at his usual place. Rejected: C2,
++storing the schedule only.
++
++D1 -- a comment read as a rewrite is also asked whether it says something
++lasting; that correction is proposed first and told to the rewrite.
++Rejected: D2, one correction per comment.
++
++In Play, the occupation told to an NPC is the one of the current phase: with
++one per moment, « the most recent » named the wrong one.
++
++Deferred: several moments in one comment, « matin et soir » (reactivation: a
++« Suivi » card or a refused `horaire` asks for it); the occupation as a
++secret (reactivation: Nia wants a cover for one); recording an encounter with
++a usual person the narrator brought in (reactivation: Nia corrects a
++character who does not know someone he met that way).
++
+ ---
+ 
+ *Co-built with Claude, June 2026.*
+diff --git a/tooling/verify/checks/desk_agent.py b/tooling/verify/checks/desk_agent.py
+index b559653..2f0c67a 100644
+--- a/tooling/verify/checks/desk_agent.py
++++ b/tooling/verify/checks/desk_agent.py
+@@ -29,6 +29,11 @@ DA7 -- (TICKET-0137) the schedule. A moment or a place the comment does not
+    the passage and the day, never a zone, « sans lieu fixe » third at most;
+    that answer asks which places, all of the world's, and the ones ticked are
+    proposed. Two places the comment names are taken without asking (DA1).
++DA8 -- (TICKET-0137) a comment read as a rewrite is asked whether it also
++   says something lasting, among the kinds that change a fiche; that
++   correction is proposed first and told to the rewrite; when it fails the
++   rewrite is still proposed, and the reason shown (DA4). A rename to the
++   name the fiche already has is refused (DA4).
+ DA6 -- nothing but the journal. Over every case above, each table of the
+    world's database keeps its row count and its rows' content; (AST) no
+    `desk_*.py` module of the package writes, flushes or commits on `db`.
+@@ -221,8 +226,8 @@ def rule_da1(db, jdb, ids) -> None:
+     rewritten = {"texte": "Ailin attend, autrement."}
+     after = "[RÉUSSITE] Ailin attend, autrement."
+     cases = (
+-        ("plus de détails", 1, ["passage", rewritten], [("passage", P1, after)]),
+-        ("le garde est trop gentil", None, ["passage", "garde", {"texte": "Un garde crache."}],
++        ("plus de détails", 1, ["passage", "aucun", rewritten], [("passage", P1, after)]),
++        ("le garde est trop gentil", None, ["passage", "garde", "aucun", {"texte": "Un garde crache."}],
+          [("passage", P2, "[ÉCHEC] Un garde crache.")]),
+         ("Sa cape est rouge", 1, ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "oui", rewritten],
+          [("fait_modifier", "Une cape bleue.", "Une cape rouge."), ("passage", P1, after)]),
+@@ -386,6 +391,34 @@ def rule_da3(db, jdb, ids) -> None:
+         fail(f"DA3: passages lead to steps {[day.step_of(n) for n in (1, 2, 3, 4)]}")
+ 
+ 
++def row_of_same_name(db, jdb, ids):
++    script("renommer", "Ailin", {"nom": "Ailin"})
++    return comment(db, jdb, ids, "Ailin nourrit les bêtes").error
++
++
++def rule_da8(db, jdb, ids) -> None:
++    from world_engine import desk_questions as dq
++
++    keys = [o.key for o in dq.also_question(True).options]
++    if keys[0] != dq.NONE_KEY or set(dq.TEXT_KINDS) & set(keys) or "horaire" not in keys:
++        fail(f"DA8: beside a rewrite, the desk may read {keys}")
++    seen = []
++    from world_engine import desk_writer
++
++    write = desk_writer.write_passage
++    desk_writer.write_passage = lambda *a, **k: seen.append(k["correction"]) or write(*a, **k)
++    try:
++        script("passage", "horaire", "Ailin", "matin", "Cour", {"occupation": "Donne la moulée"}, {"texte": "Elle nourrit."})
++        row = comment(db, jdb, ids, "le matin, c'est elle qui donne la moulée dans la Cour")
++    finally:
++        desk_writer.write_passage = write
++    got = [(p.kind, p.after_text) for p in proposals(jdb, row)]
++    if got != [("horaire", "Matin : Cour — Donne la moulée"), ("passage", "[RÉUSSITE] Elle nourrit.")] or row.status != "ready":
++        fail(f"DA8: a passage and a habit give {got}, {row.status} ({row.error})")
++    if seen != ["Horaire de Ailin. Matin : Cour — Donne la moulée"]:
++        fail(f"DA8: the rewrite is told {seen}")
++
++
+ def rule_da4(db, jdb, ids) -> None:
+     from world_engine.ollama_client import OllamaError
+ 
+@@ -393,6 +426,8 @@ def rule_da4(db, jdb, ids) -> None:
+         ("qui ?", ["fait_modifier", "aucun"], 0),
+         ("appelle-la autrement", ["renommer", "Ailin", {"nom": "Zed"}], 0),
+         ("appelle-la Millys", ["renommer", "Ailin", {"nom": "Millys"}], 0),
++        ("Ailin nourrit les bêtes", ["renommer", "Ailin", {"nom": "Ailin"}], 0),
++        ("plus sombre, et appelle-la Millys", ["passage", "renommer", "Ailin", {"nom": "Millys"}, {"texte": "Sombre."}], 1),
+         ("sa cape est rouge", ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "oui", {"texte": " "}], 1),
+         ("ollama", [OllamaError("éteint")], 0),
+     )
+@@ -405,6 +440,8 @@ def rule_da4(db, jdb, ids) -> None:
+     from world_engine import desk_agent as agent
+     from world_engine.models import Batch
+ 
++    if row_of_same_name(db, jdb, ids) != agent.SAME_NAME.format(name="Ailin"):
++        fail("DA4: a rename to the same name does not say so")
+     saved = db.get(Batch, ids["batch"]).final_result
+     for text, want in (("[BLOQUÉ] Ailin attend.", agent.ALREADY_BLOCKED), ("La journée n'a pas pu commencer.", agent.NO_STEP)):
+         db.get(Batch, ids["batch"]).final_result = text
+@@ -418,7 +455,7 @@ def rule_da4(db, jdb, ids) -> None:
+ 
+ 
+ def rule_da5(db, jdb, ids) -> None:
+-    script("passage", {"texte": "[ÉCHEC] Elle attend.\n\nSorel la regarde."})
++    script("passage", "aucun", {"texte": "[ÉCHEC] Elle attend.\n\nSorel la regarde."})
+     made = proposals(jdb, comment(db, jdb, ids, "ajoute quelqu'un"))[0]
+     if made.after_text != "[RÉUSSITE] ÉCHEC Elle attend.\nSorel la regarde." or "Sorel" not in (made.note or ""):
+         fail(f"DA5: the rewrite is {made.after_text!r}, noted {made.note!r}")
+@@ -448,7 +485,7 @@ def main() -> None:
+         with Session(engine) as db, open_journal() as jdb:
+             ids = fixture(db)
+             before = _snapshot(engine)
+-            for rule in (rule_da1, rule_da2, rule_da3, rule_da4, rule_da5, rule_da7):
++            for rule in (rule_da1, rule_da2, rule_da3, rule_da4, rule_da5, rule_da7, rule_da8):
+                 try:
+                     rule(db, jdb, ids)
+                 except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
+@@ -461,7 +498,7 @@ def main() -> None:
+         for msg in FAILURES:
+             print(f"FAIL: {msg}")
+         sys.exit(1)
+-    print("PASS: desk_agent -- DA1-DA7: ten kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
++    print("PASS: desk_agent -- DA1-DA8: ten kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tooling/verify/checks/desk_apply.py b/tooling/verify/checks/desk_apply.py
+index f92a57b..964324e 100644
+--- a/tooling/verify/checks/desk_apply.py
++++ b/tooling/verify/checks/desk_apply.py
+@@ -135,7 +135,7 @@ def rule_dp2(engine, desk, ids) -> None:
+     from world_engine.models import Character, Entity, Fact, FactDefault, ProposedMutation, Relation
+ 
+     before = da._snapshot(engine)
+-    desk.apply("mieux", ["passage", {"texte": "Ailin attend, trempée."}])
++    desk.apply("mieux", ["passage", "aucun", {"texte": "Ailin attend, trempée."}])
+     if da._snapshot(engine) != before or desk.day()["corrected_text"] != f"[RÉUSSITE] Ailin attend, trempée.\n\n{da.P2}":
+         fail(f"DP2: a passage gives {desk.day()['corrected_text']!r}")
+     desk.apply("impossible", ["action_impossible", dict(da.RULE)], 2)
+@@ -279,7 +279,7 @@ def rule_dp4(engine, desk, ids) -> None:
+     if [p["status"] for p in answer["proposals"]] != ["proposed", "accepted"]:
+         fail(f"DP4: « Tout accepter » -> {[p['status'] for p in answer['proposals']]}")
+     half = desk.comment("rose", ["fait_modifier", "Aylin", "cape", {"texte": "Rose."}, "oui", {"texte": ""}])
+-    da.script("passage", {"texte": "Autre."})
++    da.script("passage", "aucun", {"texte": "Autre."})
+     again = desk.post(f"commentaires/{half['id']}/relancer").json()
+     if again["status"] != "ready" or [p["status"] for p in again["proposals"]] != ["refused", "proposed"]:
+         fail(f"DP4: « Relancer » -> {again['status']}, {[p['status'] for p in again['proposals']]}")
+diff --git a/tooling/verify/checks/desk_decisions.py b/tooling/verify/checks/desk_decisions.py
+index c491734..d1e5fcd 100644
+--- a/tooling/verify/checks/desk_decisions.py
++++ b/tooling/verify/checks/desk_decisions.py
+@@ -67,7 +67,7 @@ def rule_dd2() -> None:
+         fail("DD2: a repeated value is offered twice")
+     for name, question in (("kind", dq.kind_question(True)), ("narrative", dq.narrative_question()),
+                            ("relation", dq.relation_question()), ("intensity", dq.intensity_question()),
+-                           ("passage", dq.passage_question(["x"]).question), ("moment", dq.moment_question()),
++                           ("passage", dq.passage_question(["x"]).question), ("moment", dq.moment_question()), ("also", dq.also_question(True)),
+                            ("place", dq.place_question(people).question)):
+         if not 2 <= len(question.options) <= 26 or any(not o.description.strip() for o in question.options):
+             fail(f"DD2: the {name} question has {len(question.options)} options")
+diff --git a/tooling/verify/checks/desk_prompt_delivery.py b/tooling/verify/checks/desk_prompt_delivery.py
+new file mode 100644
+index 0000000..72895a7
+--- /dev/null
++++ b/tooling/verify/checks/desk_prompt_delivery.py
+@@ -0,0 +1,107 @@
++"""G1 check for TICKET-0137 (BRIEF-0137-D) -- the desk's new prompt texts reach a database that already has the desk, and keep what the creator changed.
++
++PD1 -- on a database at TICKET-0134's texts, one edited in the Prompts tab:
++   `apply_ticket_0137_desk_prompts.py` creates `pt-desk-occupation` and gives
++   `pt-desk-passage` one new version, whose rule is the seed's and whose edit
++   is kept; the old version is untouched; every other head has one version.
++PD2 -- a second run writes nothing.
++PD3 -- a text where the rule stands in neither form is said, and left alone.
++PD4 -- a fresh seed holds the new rule, and not the old one.
++
++Fresh temp database; no Ollama.
++"""
++from __future__ import annotations
++
++import os
++import pathlib
++import subprocess
++import sys
++import tempfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[3]
++SCRIPT = ROOT / "scripts" / "apply_ticket_0137_desk_prompts.py"
++os.environ["WORLD_ENGINE_DATABASE_URL"] = f"sqlite:///{pathlib.Path(tempfile.mkdtemp()) / 'check.db'}"
++os.environ["WORLD_ENGINE_ENV"] = "test"
++sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
++EDIT = "- Écris au passé."
++
++FAILURES: list[str] = []
++
++
++def fail(msg: str) -> None:
++    FAILURES.append(msg)
++
++
++def _run() -> str:
++    done = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, encoding="utf-8",
++                          env={**os.environ, "PYTHONIOENCODING": "utf-8"})
++    if done.returncode:
++        fail(f"the script exits {done.returncode}: {done.stderr[-300:]}")
++    return done.stdout
++
++
++def _versions(engine) -> dict[str, list[str]]:
++    from sqlmodel import Session, select
++
++    from world_engine.models import PromptVersion
++
++    out: dict[str, list[str]] = {}
++    with Session(engine) as db:
++        for row in db.exec(select(PromptVersion).order_by(PromptVersion.prompt_template_id, PromptVersion.version_number)).all():
++            out.setdefault(row.prompt_template_id, []).append(row.system_prompt)
++    return out
++
++
++def main() -> None:
++    try:
++        from sqlmodel import Session, SQLModel
++
++        import desk_prompts
++        import seed_pilot
++        import world_engine.models  # noqa: F401
++        from world_engine.db import engine
++        from world_engine.writes import write_prompt_version
++
++        old, new = desk_prompts.DESK_PASSAGE_FRAGMENT_0137
++        seeded = desk_prompts.DESK_PASSAGE_SYSTEM_PROMPT
++        if new not in seeded or old in seeded:
++            fail("PD4: the seed's text does not hold the new rule alone")
++        before_text = seeded.replace(new, old) + "\n" + EDIT
++        SQLModel.metadata.create_all(engine)
++        with Session(engine) as db:
++            for entry in seed_pilot.DESK_PROMPT_HEADS:
++                if entry["id"] == "pt-desk-occupation":
++                    continue
++                text = before_text if entry["id"] == "pt-desk-passage" else entry["system_prompt"]
++                seed_pilot.upsert_prompt_template(db, **{**entry, "system_prompt": text})
++            db.commit()
++        before = _versions(engine)
++        held_text = before["pt-desk-passage"][0]
++        if old not in held_text or not held_text.endswith(EDIT):
++            fail("PD1: the fixture does not hold TICKET-0134's text")
++        _run()
++        after = _versions(engine)
++        want = {**before, "pt-desk-occupation": [desk_prompts.DESK_OCCUPATION_SYSTEM_PROMPT],
++                "pt-desk-passage": [held_text, held_text.replace(old, new)]}
++        if len(before) < 6 or after != want:
++            fail(f"PD1: the versions differ on {sorted(k for k in want if after.get(k) != want[k])}")
++        _run()
++        if _versions(engine) != after:
++            fail("PD2: a second run wrote something")
++        with Session(engine) as db:
++            write_prompt_version(db, template_id="pt-desk-passage", system_prompt="Autre.", user_template="{passage}", note="x")
++            db.commit()
++        held = _versions(engine)
++        if "edit by hand" not in _run() or _versions(engine) != held:
++            fail("PD3: a text without the rule was changed, or nothing was said")
++    except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
++        fail(f"crashed: {exc!r}")
++    if FAILURES:
++        for msg in FAILURES:
++            print(f"FAIL: {msg}")
++        sys.exit(1)
++    print("PASS: desk_prompt_delivery -- PD1-PD4: the new texts delivered once, the creator's edits kept")
++
++
++if __name__ == "__main__":
++    main()

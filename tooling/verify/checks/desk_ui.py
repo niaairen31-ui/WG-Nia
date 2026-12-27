@@ -21,6 +21,10 @@ DU6 -- (TICKET-0134) the replay: `Atelier.svelte` mounts `<Replay {replay} />`
    lost and overwritten before its two buttons, one per mode, each disabled
    on its own refusal; `Versions.svelte` shows the carried corrections and
    the old versions, read-only; a built asset carries « Rejouer, mêmes dés ».
+DU7 -- (TICKET-0137) a question that takes several answers: `DeskComment.svelte`
+   mounts `<DeskMany {comment} />` on `question.multiple`; `DeskMany.svelte`
+   ticks among all the options, filters them, and sends the ticked ids, its
+   button disabled on none; a built asset carries « Rien de ce nom ».
 DU5 -- a built asset carries « Tes commentaires » and « Personnes sans fiche ».
 
 A missing file or an empty scan is a FAILURE.
@@ -96,6 +100,10 @@ def main() -> None:
            "replay.lost.undecided", "sera perdu", "disabled={deskState.busy || replay.refusals.garder}", "replayDay('garder')",
            "disabled={deskState.busy || replay.refusals.refaire}", "replayDay('refaire')")
     _holds("DU6", "Versions.svelte", "replay.carried", "replay.versions", "editable={false}")
+    _holds("DU7", "DeskComment.svelte", "{#if comment.question.multiple}<DeskMany {comment} />")
+    _holds("DU7", "DeskMany.svelte", "comment.question.options.filter(", "ticked.includes(o.id) ||", "bind:group={ticked}",
+           "ticked.length === 0", "answerMany(comment.id, ticked)")
+    _holds("DU7", "desk.svelte.js", "{ option_ids: optionIds }")
     _holds("DU4", "Desk.svelte", "{#each deskState.kinds as kind", "kind.example", "Tes commentaires")
     sources = sorted(p for p in ATELIER.glob("*") if p.suffix in (".svelte", ".js"))
     if len(sources) < 7:
@@ -110,6 +118,8 @@ def main() -> None:
     built = [a.read_text(encoding="utf-8", errors="replace") for a in sorted(ASSETS.glob("*.js"))]
     if not any("Rejouer, mêmes dés" in t for t in built):
         fail("DU6: no built asset carries the replay (rebuild)")
+    if not any("Rien de ce nom" in t for t in built):
+        fail("DU7: no built asset carries the several answers (rebuild)")
     if not any("Tes commentaires" in t and "Personnes sans fiche" in t for t in built):
         fail("DU5: no built asset carries the desk (rebuild)")
 
@@ -117,7 +127,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_ui -- DU1-DU6: the desk under the day, its thread, its people, its list and its replay, built")
+    print("PASS: desk_ui -- DU1-DU7: the desk under the day, its thread, its people, its list and its replay, built")
 
 
 if __name__ == "__main__":

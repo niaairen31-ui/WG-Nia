@@ -65,7 +65,7 @@ def _print_npc_mode(npc_id: str, phase: str | None, db: Session) -> None:
     print(f"Day for {_name(npc_id, db)}:")
     for p in phases:
         res = where_is(npc_id, p, db, is_present=is_present_for[p])
-        location = _name(res.location_id, db) if res.location_id else "None"
+        location = ", ".join(_name(p, db) for p in res.places) or "None"
         goal_suffix = f", standing_goal_id={res.standing_goal_id}" if res.standing_goal_id else ""
         print(f"  {p:12s} source={res.source:16s} location={location}{goal_suffix}")
 

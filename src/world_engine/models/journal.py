@@ -19,13 +19,13 @@ from sqlmodel import Field, SQLModel
 
 from .canon import _created_ts, _uuid
 
-JOURNAL_SCHEMA_VERSION = "j2"
+JOURNAL_SCHEMA_VERSION = "j3"
 JOURNAL_METADATA = MetaData()
 
 COMMENT_STATUSES: tuple[str, ...] = ("thinking", "question", "ready", "failed")
 DECIDED_BY: tuple[str, ...] = ("modele", "nia")
 PROPOSAL_KINDS: tuple[str, ...] = (
-    "passage", "fait_modifier", "fait_ajouter", "fait_retirer", "renommer", "relation",
+    "passage", "fait_modifier", "fait_ajouter", "fait_retirer", "horaire", "renommer", "relation",
     "personnage_creer", "personnage_rattacher", "action_impossible",
 )
 RUN_MODES: tuple[str, ...] = ("initiale", "garder", "refaire")
@@ -109,6 +109,8 @@ class DeskOption(JournalBase, table=True):
     key: str
     value: str
     label: str
+    # TICKET-0137: ticked by the creator, for a step that takes several.
+    chosen: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
 
 
 class DeskProposal(JournalBase, table=True):
@@ -117,7 +119,7 @@ class DeskProposal(JournalBase, table=True):
     __tablename__ = "desk_proposal"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('passage','fait_modifier','fait_ajouter','fait_retirer','renommer','relation',"
+            "kind IN ('passage','fait_modifier','fait_ajouter','fait_retirer','horaire','renommer','relation',"
             "'personnage_creer','personnage_rattacher','action_impossible')", name="ck_desk_proposal_kind"),
         CheckConstraint("status IN ('proposed','applying','accepted','refused')", name="ck_desk_proposal_status"),
         Index("idx_desk_proposal_batch", "batch_ref", "created_at"),

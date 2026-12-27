@@ -1,4 +1,4 @@
-"""The desk's words: the passage, the fact, the name, the missing rule and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
+"""The desk's words: the passage, the fact, the occupation, the name, the missing rule and the « Suivi » card a writing model gives once every choice is made (TICKET-0133).
 
 Each function is one `prompt_call.call_json` on its own usage, its answer
 checked by code; a wrong shape raises `LlmParseError`. Nothing is written.
@@ -19,6 +19,7 @@ from .lore_resolve import normalize_surface
 from .ollama_client import chat
 
 MAX_NAME_CHARS = 80
+MAX_OCCUPATION_CHARS = 200
 _MARKER = re.compile(r"^\s*(\[[^\[\]]*\])\s*")
 _BLANK_LINES = re.compile(r"\n\s*\n+")
 
@@ -69,6 +70,19 @@ def write_name(db: Session, world_id: str, *, entity: str, comment: str) -> str:
     if len(name) > MAX_NAME_CHARS or normalize_surface(name) not in normalize_surface(comment):
         raise LlmParseError("desk_name: le nom rendu n'est pas dans le commentaire")
     return name
+
+
+def write_occupation(db: Session, world_id: str, *, entity: str, when: str, before: str, comment: str,
+                     passage: str) -> Optional[str]:
+    """What the person usually does then, one short sentence; None when the
+    comment only says where."""
+    parsed = prompt_call.call_json(db, "desk_occupation", {
+        "entity": entity, "when": when, "before": before, "comment": comment, "passage": _MARKER.sub("", passage),
+    }, None, chat, world_id=world_id)
+    words = parsed.get("occupation")
+    if not isinstance(words, str):
+        raise LlmParseError("desk_occupation: « occupation » n'est pas un texte")
+    return " ".join(words.split())[:MAX_OCCUPATION_CHARS].rstrip(" .") or None
 
 
 def write_rule(db: Session, world_id: str, *, comment: str, action: str, passage: str) -> dict[str, str]:

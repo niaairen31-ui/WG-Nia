@@ -398,3 +398,4 @@ Source: tooling/standards/ARCHITECTURE_DECISIONS.md (byte-intact archive)
 | 21196 | TICKET-0136 — The player shell scrolls (BRIEF-0136-a, no schema change) | BRIEF-0136-a |  |
 | 21207 | TICKET-0134 -- replaying a day (BRIEF-0134-a, BRIEF-0134-b, BRIEF-0134-c, BRIEF-0134-d, BRIEF-0134-e, BRIEF-0134-f, no schema change) | BRIEF-0134-a, BRIEF-0134-b, BRIEF-0134-c, BRIEF-0134-d, BRIEF-0134-e, BRIEF-0134-f |  |
 | 21249 | TICKET-0135 -- « Mettre à jour le monde » (BRIEF-0135-a, BRIEF-0135-b, BRIEF-0135-c, no schema change) | BRIEF-0135-a, BRIEF-0135-b, BRIEF-0135-c |  |
+| 21280 | TICKET-0137 -- An NPC's schedule, from the desk to the narrator (BRIEF-0137-a, BRIEF-0137-b, BRIEF-0137-c, BRIEF-0137-d, schema v2.35) | BRIEF-0137-a, BRIEF-0137-b, BRIEF-0137-c, BRIEF-0137-d | v2.35 |

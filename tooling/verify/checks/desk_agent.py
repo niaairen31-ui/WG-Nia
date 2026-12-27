@@ -5,7 +5,7 @@ of its label; `?` before it means « hésite ». A script not used to its last
 answer, or one that runs out, fails.
 
 DA1 -- the chain, kind by kind, on one day of world « Aestia »: each of the
-   nine kinds gives exactly its proposals (kind, before, after), with the
+   ten kinds gives exactly its proposals (kind, before, after), with the
    passage's rewrite after « oui » and none after « non »; a `bloc` facet
    already written turns an addition into a change; a person of the day is
    taken as the new character's germ.
@@ -24,6 +24,16 @@ DA4 -- failures end on the comment: no fiche, a name absent from the
    `failed` with a reason; the proposal made before a failed rewrite stays.
 DA5 -- the passage: one block, the band marker put back by code, a name the
    narrative did not hold is noted.
+DA7 -- (TICKET-0137) the schedule. A moment or a place the comment does not
+   say is asked whatever the confidence; places are offered from the comment,
+   the passage and the day, never a zone, « sans lieu fixe » third at most;
+   that answer asks which places, all of the world's, and the ones ticked are
+   proposed. Two places the comment names are taken without asking (DA1).
+DA8 -- (TICKET-0137) a comment read as a rewrite is asked whether it also
+   says something lasting, among the kinds that change a fiche; that
+   correction is proposed first and told to the rewrite; when it fails the
+   rewrite is still proposed, and the reason shown (DA4). A rename to the
+   name the fiche already has is refused (DA4).
 DA6 -- nothing but the journal. Over every case above, each table of the
    world's database keeps its row count and its rows' content; (AST) no
    `desk_*.py` module of the package writes, flushes or commits on `db`.
@@ -131,6 +141,8 @@ def fixture(db) -> dict:
     db.add(world)
     db.commit()
     ids = {"world": world.id, "place": entity(db, "location", "Atelier")}
+    ids["yard"], ids["wing"] = entity(db, "location", "Cour"), entity(db, "location", "Aile")
+    ids["cell"] = entity(db, "location", "Cellule", parent_location_id=ids["wing"])
     ids["pc"] = entity(db, "character", "Millys", character_type="player", current_location_id=ids["place"])
     ids["ailin"] = entity(db, "character", "Ailin", character_type="npc", current_location_id=ids["place"])
     ids["secte"] = entity(db, "faction", "Secte du Phoenix")
@@ -214,8 +226,8 @@ def rule_da1(db, jdb, ids) -> None:
     rewritten = {"texte": "Ailin attend, autrement."}
     after = "[RÉUSSITE] Ailin attend, autrement."
     cases = (
-        ("plus de détails", 1, ["passage", rewritten], [("passage", P1, after)]),
-        ("le garde est trop gentil", None, ["passage", "garde", {"texte": "Un garde crache."}],
+        ("plus de détails", 1, ["passage", "aucun", rewritten], [("passage", P1, after)]),
+        ("le garde est trop gentil", None, ["passage", "garde", "aucun", {"texte": "Un garde crache."}],
          [("passage", P2, "[ÉCHEC] Un garde crache.")]),
         ("Sa cape est rouge", 1, ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "oui", rewritten],
          [("fait_modifier", "Une cape bleue.", "Une cape rouge."), ("passage", P1, after)]),
@@ -227,6 +239,11 @@ def rule_da1(db, jdb, ids) -> None:
          [("fait_ajouter", None, "Tout coûte cher.")]),
         ("elle n'a pas peur du feu", 1, ["fait_retirer", "Ailin", "feu", "non"],
          [("fait_retirer", "Elle a peur du feu.", None)]),
+        ("le matin, elle balaie la Cour", 1, ["horaire", "Ailin", "matin", "Cour", {"occupation": "Balaie."}, "non"],
+         [("horaire", "Matin : rien de prévu", "Matin : Cour — Balaie")]),
+        ("le soir, elle passe de la Cour à l'Atelier", None,
+         ["horaire", "Ailin", "soir", "libre", {"occupation": ""}],
+         [("horaire", "Soir : rien de prévu", "Soir : sans lieu fixe (Atelier, Cour)")]),
         ("appelle-la Aylin", 1, ["renommer", "Ailin", {"nom": "Aylin"}, "non"], [("renommer", "Ailin", "Aylin")]),
         ("elle craint Millys", 1, ["relation", "Ailin", "Millys", "fear", "forte", "non"],
          [("relation", None, "Peur, forte")]),
@@ -271,7 +288,7 @@ def rule_da2(db, jdb, ids) -> None:
         fail(f"DA2: a doubt gives {row.status}, {len(asked)} decision(s)")
         return
     options = jdb.exec(select(DeskOption).where(DeskOption.decision_id == asked[0].id).order_by(DeskOption.rank)).all()
-    if len(options) != 10 or [o.key for o in options[:2]] != ["relation", "passage"]:
+    if len(options) != 11 or [o.key for o in options[:2]] != ["relation", "passage"]:
         fail(f"DA2: the options are {[o.key for o in options]}")
     answer_decision(jdb, asked[0], next(o for o in options if o.key == "renommer"))
     jdb.commit()
@@ -281,6 +298,65 @@ def rule_da2(db, jdb, ids) -> None:
     if SCRIPT or row.status != "ready" or got != ["renommer", "passage"]:
         fail(f"DA2: after her answer, {row.status} {got}, script left {SCRIPT}")
     SCRIPT.clear()
+
+
+def _asked(jdb, row):
+    from sqlmodel import select
+
+    from world_engine.models.journal import DeskDecision, DeskOption
+
+    asked = [d for d in jdb.exec(select(DeskDecision).where(DeskDecision.comment_id == row.id)).all() if d.key is None]
+    if row.status != "question" or len(asked) != 1:
+        raise AssertionError(f"« {row.body} » asks {[d.step for d in asked]}, status {row.status} ({row.error})")
+    return asked[0], list(jdb.exec(select(DeskOption).where(DeskOption.decision_id == asked[0].id)
+                                   .order_by(DeskOption.rank)).all())
+
+
+def rule_da7(db, jdb, ids) -> None:
+    from world_engine.desk_agent import run_comment
+    from world_engine.desk_day import desk_day
+    from world_engine.models import PassPlay
+    from world_engine.writes.journal import answer_decision, answer_many
+
+    def again(row, *answers):
+        jdb.commit()
+        script(*answers)
+        run_comment(db, jdb, row, desk_day(db, jdb, db.get(PassPlay, ids["day"])), draft_character)
+        if SCRIPT:
+            fail(f"DA7: script left {SCRIPT}")
+            SCRIPT.clear()
+
+    script("horaire", "Ailin", "non_dit")
+    row = comment(db, jdb, ids, "elle nourrit les bêtes", None)
+    asked, options = _asked(jdb, row)
+    if asked.step != "moment" or [o.key for o in options] != ["matin", "apres-midi", "soir", "nuit", "journee"]:
+        fail(f"DA7: an unsaid moment asks {asked.step} among {[o.key for o in options]}")
+    answer_decision(jdb, asked, options[0])
+    again(row)
+    asked, options = _asked(jdb, row)
+    if asked.step != "lieu" or [o.key for o in options] != ["l1", "libre"] or options[0].label != "Atelier":
+        fail(f"DA7: an unsaid place asks {asked.step} among {[o.label for o in options]}")
+    answer_decision(jdb, asked, options[-1])
+    again(row)
+    asked, options = _asked(jdb, row)
+    if asked.step != "lieux" or [o.label for o in options] != ["Atelier", "Cellule (Aile)", "Cour"]:
+        fail(f"DA7: without a fixed place she ticks among {[o.label for o in options]}")
+    answer_many(jdb, asked, [options[2], options[1]])
+    again(row, {"occupation": "Nourrit les bêtes."})
+    made = proposals(jdb, row)
+    if [(p.after_text, p.payload["location_ids"]) for p in made] != \
+            [("Matin : sans lieu fixe (Cellule, Cour) — Nourrit les bêtes", [ids["cell"], ids["yard"]])]:
+        fail(f"DA7: she ticked two places, proposed {[(p.after_text, p.payload) for p in made]}, {row.error}")
+
+    script("horaire", "Ailin", "journee", "non_dit")
+    row = comment(db, jdb, ids, "elle ne quitte jamais son poste, pas même pour la Cour", None)
+    asked, options = _asked(jdb, row)
+    if [o.label for o in options[:2]] != ["Cour", "Atelier"] or options[2].key != "libre":
+        fail(f"DA7: a place named but not hers offers {[o.label for o in options]}")
+    answer_decision(jdb, asked, options[1])
+    again(row, {"occupation": ""})
+    if [p.payload["phases"] for p in proposals(jdb, row)] != [["matin", "apres-midi", "soir", "nuit"]]:
+        fail("DA7: the whole day is not four moments")
 
 
 def rule_da3(db, jdb, ids) -> None:
@@ -315,6 +391,34 @@ def rule_da3(db, jdb, ids) -> None:
         fail(f"DA3: passages lead to steps {[day.step_of(n) for n in (1, 2, 3, 4)]}")
 
 
+def row_of_same_name(db, jdb, ids):
+    script("renommer", "Ailin", {"nom": "Ailin"})
+    return comment(db, jdb, ids, "Ailin nourrit les bêtes").error
+
+
+def rule_da8(db, jdb, ids) -> None:
+    from world_engine import desk_questions as dq
+
+    keys = [o.key for o in dq.also_question(True).options]
+    if keys[0] != dq.NONE_KEY or set(dq.TEXT_KINDS) & set(keys) or "horaire" not in keys:
+        fail(f"DA8: beside a rewrite, the desk may read {keys}")
+    seen = []
+    from world_engine import desk_writer
+
+    write = desk_writer.write_passage
+    desk_writer.write_passage = lambda *a, **k: seen.append(k["correction"]) or write(*a, **k)
+    try:
+        script("passage", "horaire", "Ailin", "matin", "Cour", {"occupation": "Donne la moulée"}, {"texte": "Elle nourrit."})
+        row = comment(db, jdb, ids, "le matin, c'est elle qui donne la moulée dans la Cour")
+    finally:
+        desk_writer.write_passage = write
+    got = [(p.kind, p.after_text) for p in proposals(jdb, row)]
+    if got != [("horaire", "Matin : Cour — Donne la moulée"), ("passage", "[RÉUSSITE] Elle nourrit.")] or row.status != "ready":
+        fail(f"DA8: a passage and a habit give {got}, {row.status} ({row.error})")
+    if seen != ["Horaire de Ailin. Matin : Cour — Donne la moulée"]:
+        fail(f"DA8: the rewrite is told {seen}")
+
+
 def rule_da4(db, jdb, ids) -> None:
     from world_engine.ollama_client import OllamaError
 
@@ -322,6 +426,8 @@ def rule_da4(db, jdb, ids) -> None:
         ("qui ?", ["fait_modifier", "aucun"], 0),
         ("appelle-la autrement", ["renommer", "Ailin", {"nom": "Zed"}], 0),
         ("appelle-la Millys", ["renommer", "Ailin", {"nom": "Millys"}], 0),
+        ("Ailin nourrit les bêtes", ["renommer", "Ailin", {"nom": "Ailin"}], 0),
+        ("plus sombre, et appelle-la Millys", ["passage", "renommer", "Ailin", {"nom": "Millys"}, {"texte": "Sombre."}], 1),
         ("sa cape est rouge", ["fait_modifier", "Ailin", "cape", {"texte": "Une cape rouge."}, "oui", {"texte": " "}], 1),
         ("ollama", [OllamaError("éteint")], 0),
     )
@@ -334,6 +440,8 @@ def rule_da4(db, jdb, ids) -> None:
     from world_engine import desk_agent as agent
     from world_engine.models import Batch
 
+    if row_of_same_name(db, jdb, ids) != agent.SAME_NAME.format(name="Ailin"):
+        fail("DA4: a rename to the same name does not say so")
     saved = db.get(Batch, ids["batch"]).final_result
     for text, want in (("[BLOQUÉ] Ailin attend.", agent.ALREADY_BLOCKED), ("La journée n'a pas pu commencer.", agent.NO_STEP)):
         db.get(Batch, ids["batch"]).final_result = text
@@ -347,7 +455,7 @@ def rule_da4(db, jdb, ids) -> None:
 
 
 def rule_da5(db, jdb, ids) -> None:
-    script("passage", {"texte": "[ÉCHEC] Elle attend.\n\nSorel la regarde."})
+    script("passage", "aucun", {"texte": "[ÉCHEC] Elle attend.\n\nSorel la regarde."})
     made = proposals(jdb, comment(db, jdb, ids, "ajoute quelqu'un"))[0]
     if made.after_text != "[RÉUSSITE] ÉCHEC Elle attend.\nSorel la regarde." or "Sorel" not in (made.note or ""):
         fail(f"DA5: the rewrite is {made.after_text!r}, noted {made.note!r}")
@@ -377,7 +485,7 @@ def main() -> None:
         with Session(engine) as db, open_journal() as jdb:
             ids = fixture(db)
             before = _snapshot(engine)
-            for rule in (rule_da1, rule_da2, rule_da3, rule_da4, rule_da5):
+            for rule in (rule_da1, rule_da2, rule_da3, rule_da4, rule_da5, rule_da7, rule_da8):
                 try:
                     rule(db, jdb, ids)
                 except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
@@ -390,7 +498,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_agent -- DA1-DA6: nine kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
+    print("PASS: desk_agent -- DA1-DA8: ten kinds proposed, a doubt asked, the rest sent to Suivi, the world untouched")
 
 
 if __name__ == "__main__":

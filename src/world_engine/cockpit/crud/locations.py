@@ -420,7 +420,8 @@ def get_location_schedule(location_id: str, db: DbSession = Depends(get_session)
         for npc_id in who_is_at(location_id, phase, db, is_present=is_present):
             entity = db.get(Entity, npc_id)
             resolution = where_is(npc_id, phase, db, is_present=is_present)
-            npcs.append({"npc_id": npc_id, "name": entity.name if entity else npc_id, "source": resolution.source})
+            npcs.append({"npc_id": npc_id, "name": entity.name if entity else npc_id, "source": resolution.source,
+                         "no_fixed_place": len(resolution.places) > 1})
         unresolved = [
             _schedule_npc_brief(npc_id, db)
             for npc_id in unresolved_npcs(phase, db, is_present=is_present)

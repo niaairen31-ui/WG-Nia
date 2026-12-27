@@ -46,6 +46,10 @@
     {"id": "c31", "passage": "2", "commentaire": "Le garde au portail, c'est le même que celui du terrain d'entraînement, Bram", "sorte": "personnage_rattacher", "recit": "oui", "cible": null, "fait": null},
     {"id": "c32", "passage": "3", "commentaire": "Annule la perte, elle aurait pas dû perdre ce combat", "sorte": "hors_liste", "recit": null, "cible": null, "fait": null},
     {"id": "c33", "passage": "1", "commentaire": "Ça marche pas, les racines de lune ça se broie seulement la nuit, elle a pas pu faire ça le matin", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null},
-    {"id": "c34", "passage": "2", "commentaire": "Elle a pas le droit d'entrer à l'intendance avec son rang, ça aurait dû être refusé", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null}
+    {"id": "c34", "passage": "2", "commentaire": "Elle a pas le droit d'entrer à l'intendance avec son rang, ça aurait dû être refusé", "sorte": "action_impossible", "recit": null, "cible": null, "fait": null},
+    {"id": "c35", "passage": "1", "commentaire": "Le matin, Ailin a comme horaire d'aller nourrir les bêtes de l'atelier", "sorte": "horaire", "recit": "non", "cible": "Ailin", "fait": null},
+    {"id": "c36", "passage": "2", "commentaire": "Change l'horaire de Maelis. Le soir elle fait la tournée des dortoirs", "sorte": "horaire", "recit": "non", "cible": "Maelis", "fait": null},
+    {"id": "c37", "passage": "3", "commentaire": "Doran devrait être au terrain d'entraînement tous les après-midis", "sorte": "horaire", "recit": "non", "cible": "Doran", "fait": null},
+    {"id": "c38", "passage": "1", "commentaire": "C'est Ailin qui ouvre l'atelier chaque matin, c'est son travail", "sorte": "horaire", "recit": "non", "cible": "Ailin", "fait": null}
   ]
 }

@@ -19,6 +19,7 @@ from ...db import get_session
 from ...desk_agent import DeskStop, propose_character, run_comment
 from ...desk_day import DeskDay, desk_day, germ_name, open_germs
 from ...desk_kinds import DESK_KINDS
+from ...desk_questions import MANY_STEPS
 from ...desk_reads import comment_dict, corrected_passages, corrected_text, proposal_dict, thread, undecided
 from ...journal_db import get_journal
 from ...models import Batch, PassPlay, ProposedMutation
@@ -140,7 +141,8 @@ def _comment(comment_id: str, status: str, db: Session, jdb: Session) -> tuple[D
 
 
 class AnswerBody(BaseModel):
-    option_id: str
+    option_id: Optional[str] = None
+    option_ids: list[str] = []  # for a step that takes several (TICKET-0137)
 
 
 @router.post("/api/desk/commentaires/{comment_id}/repondre")
@@ -148,11 +150,16 @@ def answer(comment_id: str, body: AnswerBody, db: Session = Depends(get_session)
            jdb: Session = Depends(get_journal)) -> dict:
     """O1: the creator's answer to the step the model doubted."""
     comment, day = _comment(comment_id, "question", db, jdb)
-    option = jdb.get(DeskOption, body.option_id)
-    decision = jdb.get(DeskDecision, option.decision_id) if option is not None else None
-    if decision is None or decision.comment_id != comment.id or decision.key is not None:
+    options = [jdb.get(DeskOption, i) for i in dict.fromkeys(body.option_ids or [body.option_id or ""])]
+    decision = jdb.get(DeskDecision, options[0].decision_id) if options[0] is not None else None
+    if decision is None or decision.comment_id != comment.id or decision.key is not None \
+            or any(o is None or o.decision_id != decision.id for o in options) \
+            or (len(options) > 1 and decision.step not in MANY_STEPS):
         raise HTTPException(status_code=422, detail="Cette réponse ne correspond pas à la question.")
-    _journal.answer_decision(jdb, decision, option)
+    if decision.step in MANY_STEPS:
+        _journal.answer_many(jdb, decision, options)
+    else:
+        _journal.answer_decision(jdb, decision, options[0])
     _journal.set_comment_status(jdb, comment, "thinking")
     jdb.commit()
     return _read(db, jdb, comment, day)

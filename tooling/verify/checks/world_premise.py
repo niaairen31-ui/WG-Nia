@@ -89,7 +89,7 @@ NONE = (
     "conversation_analysis", "overhearing_classification", "conversation_summary",
     "day_extract_place", "day_extract_person", "day_extract_faction", "day_feasibility",
     "day_reconcile", "day_plan_select", "day_mention_choice",
-    "desk_decision", "desk_name", "desk_card",
+    "desk_decision", "desk_name", "desk_occupation", "desk_card",
 )
 
 STAYS = frozenset({

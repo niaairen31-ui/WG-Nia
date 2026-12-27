@@ -73,6 +73,7 @@ export async function sendComment() {
 }
 
 export const answerQuestion = (id, optionId) => act('commentaires/' + id + '/repondre', { option_id: optionId });
+export const answerMany = (id, optionIds) => act('commentaires/' + id + '/repondre', { option_ids: optionIds });
 export const retryComment = (id) => act('commentaires/' + id + '/relancer');
 export const acceptAll = (id) => act('commentaires/' + id + '/tout-accepter');
 export const acceptProposal = (id) => act('propositions/' + id + '/accepter');

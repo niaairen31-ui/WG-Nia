@@ -14,6 +14,12 @@ DP2 -- every kind applied, read back from the world: a passage changes the
    keeps `internal_name`, `is_public` and the place; a relation created,
    then changed keeping its notes; a character created with its germ
    applied; a germ tied to an existing fiche.
+DP6 -- (TICKET-0137) the schedule, before DP2's renames: an unsaid place is
+   answered through the route, « sans lieu fixe » then takes several ticked
+   options and refuses none, a foreign one and a mix; the moment named is
+   replaced, the others stay; the same occupation is opened once; a place
+   alone keeps the occupation; a schedule changed since is refused, the world
+   as it was.
 DP3 -- refusals leave the proposal `proposed` with a reason and the world as
    it was: a fact changed since, a name taken since, a germ already
    treated. A second answer is a 409.
@@ -129,7 +135,7 @@ def rule_dp2(engine, desk, ids) -> None:
     from world_engine.models import Character, Entity, Fact, FactDefault, ProposedMutation, Relation
 
     before = da._snapshot(engine)
-    desk.apply("mieux", ["passage", {"texte": "Ailin attend, trempée."}])
+    desk.apply("mieux", ["passage", "aucun", {"texte": "Ailin attend, trempée."}])
     if da._snapshot(engine) != before or desk.day()["corrected_text"] != f"[RÉUSSITE] Ailin attend, trempée.\n\n{da.P2}":
         fail(f"DP2: a passage gives {desk.day()['corrected_text']!r}")
     desk.apply("impossible", ["action_impossible", dict(da.RULE)], 2)
@@ -186,6 +192,54 @@ def rule_dp2(engine, desk, ids) -> None:
         fail(f"DP2: the tied germ is {germ.status}")
 
 
+def rule_dp6(engine, desk, ids) -> None:
+    from sqlmodel import Session
+
+    from world_engine.models import NpcGoal, NpcSchedule
+    from world_engine.writes import write_npc_schedule
+
+    def slots() -> list:
+        names = {ids["place"]: "Atelier", ids["yard"]: "Cour", ids["cell"]: "Cellule"}
+        words = {g.id: g.description for g in _rows(engine, NpcGoal)}
+        return sorted((r.phase, names[r.location_id], words.get(r.standing_goal_id))
+                      for r in _rows(engine, NpcSchedule, NpcSchedule.npc_id == ids["ailin"]))
+
+    desk.apply("le matin, elle balaie la Cour", ["horaire", "Ailin", "matin", "Cour", {"occupation": "Balaie."}], None)
+    asked = desk.comment("elle balaie", ["horaire", "Ailin", "soir"], None)
+    if not asked["question"] or asked["question"]["multiple"]:
+        fail(f"DP6: an unsaid place gives {asked['question']}")
+        return
+    free = asked["question"]["options"][-1]["id"]
+    path = f"commentaires/{asked['id']}/repondre"
+    both = desk.post(path, {"option_ids": [o["id"] for o in asked["question"]["options"]]})
+    if len(asked["question"]["options"]) < 2 or both.status_code != 422:
+        fail(f"DP6: several answers to a question of one -> {both.status_code}")
+    many = desk.post(path, {"option_id": free}).json()["question"]
+    ticks = {o["label"]: o["id"] for o in many["options"]}
+    refused = [desk.post(path, body).status_code for body in ({}, {"option_ids": [free]}, {"option_ids": [ticks["Cour"], free]})]
+    if not many["multiple"] or refused != [422, 422, 422]:
+        fail(f"DP6: the places are asked with {many['multiple']}, bad answers give {refused}")
+    da.script({"occupation": "Balaie"})
+    made = desk.post(path, {"option_ids": [ticks["Cour"], ticks["Cellule (Aile)"]]}).json()
+    if desk.accept(made).json().get("status") != "accepted":
+        fail("DP6: the schedule without a fixed place was not accepted")
+    want = [("matin", "Cour", "Balaie"), ("soir", "Cellule", "Balaie"), ("soir", "Cour", "Balaie")]
+    if slots() != want or len(_rows(engine, NpcGoal, NpcGoal.npc_id == ids["ailin"])) != 1:
+        fail(f"DP6: the schedule holds {slots()}, {len(_rows(engine, NpcGoal))} occupation(s)")
+    desk.apply("le matin, elle est à l'Atelier", ["horaire", "Ailin", "matin", "Atelier", {"occupation": ""}], None)
+    if slots() != [("matin", "Atelier", "Balaie"), *want[1:]]:
+        fail(f"DP6: a place alone gives {slots()}")
+
+    late = desk.comment("le matin, elle dort dans la Cour", ["horaire", "Ailin", "matin", "Cour", {"occupation": "Dort"}], None)
+    with Session(engine) as db:
+        write_npc_schedule(db, world_id=ids["world"], npc_id=ids["ailin"], rows=[], changed_by="x")
+        db.commit()
+    before, answer = da._snapshot(engine), desk.accept(late)
+    if answer.status_code != 409 or da._snapshot(engine) != before:
+        fail(f"DP6: a schedule changed since -> {answer.status_code}")
+    desk.post(f"propositions/{late['proposals'][0]['id']}/refuser")
+
+
 def rule_dp3(engine, desk, ids) -> None:
     from sqlmodel import Session
 
@@ -225,7 +279,7 @@ def rule_dp4(engine, desk, ids) -> None:
     if [p["status"] for p in answer["proposals"]] != ["proposed", "accepted"]:
         fail(f"DP4: « Tout accepter » -> {[p['status'] for p in answer['proposals']]}")
     half = desk.comment("rose", ["fait_modifier", "Aylin", "cape", {"texte": "Rose."}, "oui", {"texte": ""}])
-    da.script("passage", {"texte": "Autre."})
+    da.script("passage", "aucun", {"texte": "Autre."})
     again = desk.post(f"commentaires/{half['id']}/relancer").json()
     if again["status"] != "ready" or [p["status"] for p in again["proposals"]] != ["refused", "proposed"]:
         fail(f"DP4: « Relancer » -> {again['status']}, {[p['status'] for p in again['proposals']]}")
@@ -275,8 +329,8 @@ def main() -> None:
         client = TestClient(app, base_url="http://127.0.0.1")
         dbmod.IS_SANDBOX = True
         desk = Desk(client, ids)
-        for rule, args in ((rule_dp1, (client, ids)), (rule_dp2, (engine, desk, ids)), (rule_dp3, (engine, desk, ids)),
-                           (rule_dp4, (engine, desk, ids)), (rule_dp5, (engine, desk, ids))):
+        for rule, args in ((rule_dp1, (client, ids)), (rule_dp6, (engine, desk, ids)), (rule_dp2, (engine, desk, ids)),
+                           (rule_dp3, (engine, desk, ids)), (rule_dp4, (engine, desk, ids)), (rule_dp5, (engine, desk, ids))):
             try:
                 rule(*args)
             except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
@@ -287,7 +341,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_apply -- DP1-DP5: one door, the sandbox only; nine kinds applied and read back; refusals write nothing")
+    print("PASS: desk_apply -- DP1-DP6: one door, the sandbox only; ten kinds applied and read back; refusals write nothing")
 
 
 if __name__ == "__main__":

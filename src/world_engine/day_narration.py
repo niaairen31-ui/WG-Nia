@@ -112,6 +112,11 @@ def _render_fact_sheet(fact_sheet: FactSheet) -> str:
         lines.append("Personnes nommables : " + ", ".join(r.name for r in fact_sheet.npcs) + ".")
     if fact_sheet.locations:
         lines.append("Lieux nommables : " + ", ".join(r.name for r in fact_sheet.locations) + ".")
+    if fact_sheet.habits:
+        lines.append("Présences habituelles — ces personnes sont d'ordinaire là. Fais paraître l'une d'elles, par son "
+                     "nom, quand une étape se passe au bon moment et au bon endroit, ou quand quelqu'un fait "
+                     "justement ce qui est son occupation ; sinon n'en parle pas :")
+        lines += [f"- {ref.name} — {text}" for ref, text in fact_sheet.habits]
     if fact_sheet.appearances:
         lines.append("Apparence connue — si tu décris l'une de ces personnes, reste fidèle à ces mots ; "
                      "sinon n'en parle pas :")

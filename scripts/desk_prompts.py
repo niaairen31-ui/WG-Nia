@@ -37,7 +37,10 @@ temps que le passage.
 
 - Fais ce que le commentaire demande, et rends le passage conforme à la \
 correction déjà décidée s'il y en a une.
-- Garde tout le reste : les événements, leur issue, les personnes et les \
+- Enlève du passage tout ce que le commentaire contredit ou remplace : un \
+objet, un aliment, un geste ou une personne n'y reste pas à côté de ce qui \
+prend sa place.
+- Garde le reste : les événements, leur issue, les personnes et les \
 lieux nommés, et à peu près la longueur, sauf si le commentaire demande plus \
 ou moins.
 - N'ajoute aucun nom propre qui ne soit ni dans le passage, ni dans le \
@@ -47,6 +50,15 @@ commentaire, ni dans la correction.
 Réponds UNIQUEMENT avec un objet JSON valide sur une seule ligne :
 {"texte":"..."}\
 """
+
+# TICKET-0137: the only text that changed since TICKET-0133, old then new, for
+# `apply_ticket_0137_desk_prompts.py`.
+DESK_PASSAGE_FRAGMENT_0137 = ("""\
+- Garde tout le reste : les événements,""", """\
+- Enlève du passage tout ce que le commentaire contredit ou remplace : un \
+objet, un aliment, un geste ou une personne n'y reste pas à côté de ce qui \
+prend sa place.
+- Garde le reste : les événements,""")
 
 DESK_PASSAGE_USER_TEMPLATE = """\
 PASSAGE :
@@ -76,6 +88,36 @@ DESK_FACT_USER_TEMPLATE = """\
 FICHE : {entity}
 SORTE D'INFORMATION : {facet}
 TEXTE ACTUEL : {before}
+
+COMMENTAIRE DE LA CRÉATRICE : {comment}
+
+PASSAGE DU RÉCIT :
+{passage}
+"""
+
+DESK_OCCUPATION_SYSTEM_PROMPT = """\
+La créatrice d'un monde de jeu de rôle change l'horaire d'un personnage. Tu \
+écris ce que ce personnage fait d'habitude à ce moment de la journée : une \
+seule phrase courte, au présent, qui commence par un verbe, sans son nom, \
+sans l'heure et sans le lieu.
+
+- Écris seulement ce que le commentaire dit. N'invente rien de plus.
+- Le passage du récit aide à comprendre le commentaire : n'y prends rien \
+d'autre.
+- Si le commentaire dit où est le personnage sans dire ce qu'il y fait, rends \
+un texte vide.
+
+Exemple : « Le soir, Bram garde le portail nord. » donne "Garde le portail".
+
+Réponds UNIQUEMENT avec un objet JSON valide sur une seule ligne :
+{"occupation":"..."}\
+"""
+
+DESK_OCCUPATION_USER_TEMPLATE = """\
+PERSONNAGE : {entity}
+MOMENT : {when}
+HORAIRE ACTUEL :
+{before}
 
 COMMENTAIRE DE LA CRÉATRICE : {comment}
 

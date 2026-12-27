@@ -137,13 +137,12 @@ def promotion_preview(db: Session, parent_id: Optional[str], *, child_id: Option
 def _retarget_schedules(db: Session, world_id: str, preview: dict, parent_id: str, child_id: str, changed_by: str) -> None:
     for npc_id in sorted({row["npc_id"] for row in preview["schedules"]}):
         rows = db.exec(select(NpcSchedule).where(NpcSchedule.npc_id == npc_id)).all()
+        # A phase that names both the parent and the child keeps the child once.
+        kept = {(r.phase, child_id if r.location_id == parent_id else r.location_id): r.standing_goal_id for r in rows}
         write_npc_schedule(
             db, world_id=world_id, npc_id=npc_id, changed_by=changed_by,
-            rows=[{
-                "phase": r.phase,
-                "location_id": child_id if r.location_id == parent_id else r.location_id,
-                "standing_goal_id": r.standing_goal_id,
-            } for r in rows],
+            rows=[{"phase": phase, "location_id": location_id, "standing_goal_id": goal_id}
+                  for (phase, location_id), goal_id in kept.items()],
         )
 
 

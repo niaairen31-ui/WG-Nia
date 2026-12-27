@@ -31,6 +31,9 @@ RP7 -- `GET .../rejouer` says what waits, what is kept and what is lost, and
    never a payload nor a directive; « Remettre » undoes « Retirer »; an
    effect not applied cannot be withdrawn.
 
+RP8 -- (TICKET-0137) a schedule accepted on a day is told to its narrator once
+   replayed, on the same plan and on a new one, and is held once.
+
 Fresh temp databases; the worker thread is never started; no Ollama.
 """
 from __future__ import annotations
@@ -418,6 +421,27 @@ def rule_rp7(game) -> None:
         fail("RP7: « Remettre » does not undo « Retirer »")
 
 
+def rule_rp8(game) -> None:
+    from sqlmodel import select
+
+    from world_engine.models import NpcSchedule
+
+    batch = game.day(5, 5, 5, 5, 5, 5)
+    name = next(n for n in ("Odule", "Odilon", "Odon", "Odo") if game.named(n) == [game.ids["odo"]])
+    if "Présences habituelles" in dv.HEARD[-1]:
+        fail("RP8: the day already knows a schedule")
+    game.accept(batch, "horaire", {"entity_id": game.ids["odo"], "phases": ["matin"], "location_ids": [game.ids["place"]],
+                                   "occupation": "Donne la moulée"}, before_text="Matin : rien de prévu")
+    line = f"- {name} — le matin, « Marché » : Donne la moulée"
+    for mode, dice in (("garder", ()), ("refaire", (5, 5, 5, 5, 5, 5))):
+        game.post(f"jour/{batch}/rejouer", {"mode": mode})
+        game.work(*dice)
+        with game.session() as db:
+            held = [(r.phase, r.location_id) for r in db.exec(select(NpcSchedule)).all()]
+        if line not in dv.HEARD[-1] or held != [("matin", game.ids["place"])]:
+            fail(f"RP8: « {mode} » holds {held}, tells {dv.HEARD[-1]!r}, carried {game.state(batch)['carried']}")
+
+
 def main() -> None:
     try:
         engine = dv.fresh_engine()
@@ -435,7 +459,7 @@ def main() -> None:
         day_route.plan_day = dv.plan
         dbmod.IS_SANDBOX = True
         game = Game(engine, TestClient(app, base_url="http://127.0.0.1"), ids)
-        for rule in (rule_rp1, rule_rp2, rule_rp3, rule_rp4, rule_rp5, rule_rp6, rule_rp7):
+        for rule in (rule_rp1, rule_rp2, rule_rp3, rule_rp4, rule_rp5, rule_rp6, rule_rp7, rule_rp8):
             try:
                 rule(game)
             except Exception as exc:  # noqa: BLE001 -- a crash is a FAILURE
@@ -447,7 +471,7 @@ def main() -> None:
         for msg in FAILURES:
             print(f"FAIL: {msg}")
         sys.exit(1)
-    print("PASS: desk_replay -- RP1-RP7: the way back, the corrections put back once, the versions, and refusals that change nothing")
+    print("PASS: desk_replay -- RP1-RP8: the way back, the corrections put back once, the versions, and refusals that change nothing")
 
 
 if __name__ == "__main__":

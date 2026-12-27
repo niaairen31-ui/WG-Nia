@@ -33,7 +33,11 @@ class JournalVersionError(RuntimeError):
     """The journal on disk is not at `JOURNAL_SCHEMA_VERSION`."""
 
 
-MIGRATE = "Arrête les deux cockpits, puis lance : python scripts/migrate_journal_j2.py"
+# What brings a journal of each older version to the current one, in order.
+MIGRATIONS: dict[str, tuple[str, ...]] = {
+    "j1": ("migrate_journal_j2.py", "migrate_journal_j3.py"),
+    "j2": ("migrate_journal_j3.py",),
+}
 
 
 def journal_path() -> Path:
@@ -66,8 +70,10 @@ def _engine() -> Engine:
 
 def _check_version(meta: JournalMeta | None) -> None:
     if meta is not None and meta.version != JOURNAL_SCHEMA_VERSION:
+        steps = " puis ".join(f"python scripts/{name}" for name in MIGRATIONS.get(meta.version, ()))
         raise JournalVersionError(
-            f"Le journal du guichet est en version {meta.version}, le code attend {JOURNAL_SCHEMA_VERSION}. {MIGRATE}")
+            f"Le journal du guichet est en version {meta.version}, le code attend {JOURNAL_SCHEMA_VERSION}."
+            + (f" Arrête les deux cockpits, puis lance : {steps}" if steps else ""))
 
 
 def ensure_journal() -> None:
